@@ -33,6 +33,8 @@ fun StructuredHistoryPanel(store:LocalRecords,dayOffset:Int,revision:Int){
     sports.forEach{(start,j)->
         val date=java.text.DateFormat.getDateTimeInstance().format(java.util.Date(start*1000))
         Text("$date · Tipo ${j.optInt("type")} · ${j.optLong("seconds")/60} min · ${j.optInt("avg")} BPM")
+        val route=remember(store,start,revision){StructuredHistory.route(store.readableDatabase,start)}
+        if(route!=null){Text("Ruta asociada: ${route.first.size} puntos · ${HistoryPackets.meters(route.first).toInt()} m · ${if(route.second)"Fin recibido" else "Parcial"}");RouteCanvas(route.first)}
         Text("Pasos: ${if(j.isNull("steps"))"—" else j.optLong("steps")} · Distancia: ${if(j.isNull("meters"))"—" else "${j.optDouble("meters")} m"} · ${if(j.optBoolean("complete"))"Cabecera y detalle" else "Detalle pendiente"}")
     }
     val points=remember(store,revision){StructuredHistory.gps(store.readableDatabase)}
@@ -47,5 +49,17 @@ fun StructuredHistoryPanel(store:LocalRecords,dayOffset:Int,revision:Int){
             points.zipWithNext().forEach{(a,b)->drawLine(color,point(a),point(b),strokeWidth=3f)}
             drawCircle(color,4f,point(points.first()))
         }
+    }
+}
+
+@Composable
+private fun RouteCanvas(points:List<TrackPoint>){
+    if(points.isEmpty())return
+    val color=MaterialTheme.colorScheme.primary
+    Canvas(Modifier.fillMaxWidth().height(120.dp)){
+        val x0=points.minOf{it.lon};val x1=points.maxOf{it.lon};val y0=points.minOf{it.lat};val y1=points.maxOf{it.lat}
+        fun pt(p:TrackPoint)=Offset((8+(size.width-16).coerceAtLeast(0f)*(p.lon-x0)/(x1-x0).coerceAtLeast(0.000001)).toFloat(),(8+(size.height-16).coerceAtLeast(0f)*(1-(p.lat-y0)/(y1-y0).coerceAtLeast(0.000001))).toFloat())
+        points.zipWithNext().forEach{(a,b)->drawLine(color,pt(a),pt(b),strokeWidth=3f)}
+        drawCircle(color,4f,pt(points.first()))
     }
 }

@@ -42,7 +42,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     private var expectedReply: Int? = null
     private var lastHistory: ByteArray? = null
     private var lastHistoryAt = 0L
-    private val replyTimeout = Runnable { expectedReply = null; report("Sin respuesta final del reloj; puedes reintentar") }
+    private val replyTimeout = Runnable { if(expectedReply==0x9b)FitSession.cancelSports();expectedReply = null; report("Sin respuesta final del reloj; puedes reintentar") }
     private var mtu = 23
     private val timeout = Runnable { report("Tiempo de espera agotado"); stop() }
     private val scanCallback = object : ScanCallback() {
@@ -210,9 +210,12 @@ class BleConnection(private val context: Context, private val report: (String) -
         send(p,true)
         if(!queryPending) { outgoing.clear();batchActive=false;report("Envío interrumpido") }
     }
-    private fun send(packet: ByteArray?, fromBatch:Boolean=false) {
+    fun continueGps(packet:ByteArray){
+        if(expectedReply==0x9b && packet.size==9 && packet[0].toInt()==0x18)send(packet,gpsContinuation=true)
+    }
+    private fun send(packet: ByteArray?, fromBatch:Boolean=false,gpsContinuation:Boolean=false) {
         val g = gatt
-        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null || ((batchActive || dial != null || zkGroups!=null) && !fromBatch)) {
+        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || (expectedReply != null && !gpsContinuation) || ((batchActive || dial != null || zkGroups!=null) && !fromBatch)) {
             report("Canal de datos no listo u operación en curso"); return
         }
         if (packet == null || packet.isEmpty() || packet.size > mtu - 3) { report("Comando no disponible"); return }
@@ -236,16 +239,17 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (accepted) {
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
+                0x18 -> if(gpsContinuation)0x9b else null
                 0x02, 0x23, 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
                 0x98 -> if (dial != null) null else opcode
                 0xe4 -> if(zkGroups!=null) null else opcode
                 0x9b -> opcode
                 else -> opcode or 0x80
             }
-            if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
+            if (expectedReply != null) {handler.removeCallbacks(replyTimeout);handler.postDelayed(replyTimeout, 15000)}
             report(if(opcode==0xe4 && zkGroups!=null) "TX esfera avanzada: grupo $zkGroup, paquete $zkIndex" else if (opcode == 0x98 && dial != null) "TX esfera: bloque ${dialIndex+1}" else if (opcode == 0x23 || opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
-        else { queryPending = false; report("Consulta rechazada") }
+        else { queryPending = false; if(opcode==0x9b)FitSession.cancelSports();report("Consulta rechazada") }
     }
     private val callback = object : BluetoothGattCallback() {
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
