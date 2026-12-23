@@ -1,0 +1,58 @@
+name: Fit WAT-101
+on:
+  workflow_dispatch:
+  push:
+    branches: [device/wat-101]
+  pull_request:
+    paths: ['**', '.github/workflows/wat101.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout SHA-256 repository
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
+        run: |
+          set -eu
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "refs/heads/$SOURCE_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$EXPECTED_SHA"
+          git checkout --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Locate Android command-line tools
+        run: |
+          set -eu
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)"
+          test -x "$SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - run: cargo install cargo-ndk --locked
+      - run: cargo test --manifest-path native/Cargo.toml
+      - working-directory: native
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
+      - run: gradle :app:assembleDebug --stacktrace --info
+      - name: Verify APK contains no removed Jieli converter
+        run: |
+          python3 -c 'import zipfile; z=zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk"); assert not any(n.endswith("/libjl_bmp_convert.so") for n in z.namelist())'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fit-WAT101
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
