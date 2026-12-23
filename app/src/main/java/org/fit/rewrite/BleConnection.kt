@@ -97,6 +97,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
+    fun extra(kind: Int, values: IntArray, message: String = "") = send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())
     private fun send(packet: ByteArray?) {
         val g = gatt
         if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null) {
@@ -122,9 +123,13 @@ class BleConnection(private val context: Context, private val report: (String) -
         }
         if (accepted) {
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
-            expectedReply = if (opcode == 0xb0) 0xb0 else opcode or 0x80
-            handler.postDelayed(replyTimeout, 15000)
-            report("TX consulta: " + NativeCore.packetHex(packet)); arm()
+            expectedReply = when(opcode) {
+                0x52, 0x55, 0x73, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
+                0xe4 -> 0xe4
+                else -> opcode or 0x80
+            }
+            if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
+            report(if (opcode == 0x73) "TX aviso: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
         else { queryPending = false; report("Consulta rechazada") }
     }

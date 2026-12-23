@@ -24,6 +24,7 @@ object NativeCore {
     external fun describePacket(packet: ByteArray): String
     external fun controlPacket(kind: Int, enabled: Boolean, epoch: Long, offset: Int, format: Int, lang: Int): ByteArray
     external fun settingsPacket(kind: Int, values: IntArray): ByteArray
+    external fun extraPacket(kind: Int, values: IntArray, message: String): ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -58,7 +59,7 @@ class MainActivity : ComponentActivity() {
         when (packet.firstOrNull()?.toInt()?.and(255)) {
             0x83 -> if (decoded.isNotEmpty()) capabilities = decoded
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
+            0x85, 0xe0, 0x5e, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
                             Text(capabilities)
                             Text(alarmState)
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
+                            ExtraModules(connected) { kind, values, message -> ble.extra(kind, values, message) }
                             OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }
                             OutlinedButton(enabled = connected, onClick = { confirmClock = true }) { Text("Sincronizar fecha y hora") }
                             OutlinedButton(enabled = connected, onClick = { ble.control(1, true) }) { Text("Buscar reloj") }
@@ -161,6 +163,7 @@ class MainActivity : ComponentActivity() {
                         if (section == 1) {
                             Text("Registros locales recientes", style = MaterialTheme.typography.titleLarge)
                             if (saved.isEmpty()) Text("Sin registros guardados")
+                            OutlinedButton(enabled = saved.isNotEmpty(), onClick = { clipboard.setText(AnnotatedString(saved.joinToString("\n"))) }) { Text("Copiar últimos registros (datos privados)") }
                             saved.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
                         if (section == 3) {

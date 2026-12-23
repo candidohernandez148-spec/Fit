@@ -5,6 +5,10 @@ pub fn query(kind: i32) -> Option<&'static [u8]> {
 }
 pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
+        Some(0x85) if p.len()==2 => format!("Acuse clima: estado {}",p[1]),
+        Some(0xe0) if p.len()>=3 => format!("Estado medición: tipo {}, valor {}",p[1],p[2]),
+        Some(0x5e) if p.len()>=2 => "Evento de cámara recibido".into(),
+        Some(0xe4) => format!("Respuesta de esfera: {} bytes",p.len()),
         Some(0x81) if p.len() >= 2 => format!("Acuse de hora: estado {}",p[1]),
         Some(0xd1) if p.len() >= 2 && p[1] <= 1 => format!("Búsqueda: {}",if p[1]==1 {"activada"} else {"desactivada"}),
         Some(0xb1) if p.len() >= 2 && p[1] <= 1 => format!("Pasos en vivo: {}",if p[1]==1 {"activados"} else {"desactivados"}),
@@ -177,4 +181,36 @@ fn capability_and_settings_formats() {
     let a=settings(1,&[1,7,30,0,0,8,0,0,0,9,0,0,0,10,0,0,0,11,0,0]).unwrap();assert_eq!(a.len(),23);assert_eq!(a[14],5);assert_eq!(a[20],11);
     assert!(settings(1,&[1,24,0,0]).is_none());
     assert_eq!(settings(2,&[1,7,0,22,0,60]),Some(vec![0xb0,0,1,7,0,22,0,60]));
+}
+
+pub fn extra(kind:i32,v:&[i32],text:&str)->Option<Vec<u8>> {
+    let bit=|x:i32| (0..=1).contains(&x);
+    match kind {
+        0 if v.len()==2 && (0..=2).contains(&v[0]) && bit(v[1]) => Some(vec![0x60,v[0] as u8,v[1] as u8]),
+        1 if v.len()==1 && bit(v[0]) => Some(vec![0x52,v[0] as u8]),
+        2 if v.len()==3 && v.iter().all(|x| (0..=255).contains(x)) => Some(vec![5,v[0] as u8,v[1] as u8,v[2] as u8]),
+        3 if v.len()==1 && bit(v[0]) => Some(vec![0x55,if v[0]==1 {1} else {2},0,0]),
+        4 if v.len()==2 && bit(v[0]) && bit(v[1]) => Some(vec![0x11,v[0] as u8,v[1] as u8,0,0]),
+        5 if v.len()==1 && bit(v[0]) => Some(vec![0x70,v[0] as u8]),
+        6 if v.is_empty() => Some(vec![0xe4,0x56,1,0]),
+        // A short single final fragment, matching sendMessage's last-fragment format.
+        7 if v.len()==1 && (0..=255).contains(&v[0]) && !text.is_empty() && text.len()<17 && text!="null" => {
+            let mut p=vec![0x73,0,v[0] as u8];p.extend(text.as_bytes());Some(p)
+        }
+        _=>None
+    }
+}
+#[cfg(test)]
+#[test]
+fn extra_packets() {
+    assert_eq!(extra(0,&[2,1],""),Some(vec![0x60,2,1]));
+    assert!(extra(0,&[3,1],"").is_none());
+    assert_eq!(extra(1,&[0],""),Some(vec![0x52,0]));
+    assert_eq!(extra(2,&[1,23,25],""),Some(vec![5,1,23,25]));
+    assert_eq!(extra(3,&[0],""),Some(vec![0x55,2,0,0]));
+    assert_eq!(extra(4,&[1,0],""),Some(vec![0x11,1,0,0,0]));
+    assert_eq!(extra(5,&[1],""),Some(vec![0x70,1]));
+    assert_eq!(extra(6,&[],""),Some(vec![0xe4,0x56,1,0]));
+    assert_eq!(extra(7,&[1],"Hola"),Some(vec![0x73,0,1,72,111,108,97]));
+    assert!(extra(7,&[1],"12345678901234567").is_none());
 }
