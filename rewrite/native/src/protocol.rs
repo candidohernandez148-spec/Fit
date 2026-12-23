@@ -1,4 +1,5 @@
-//! Candidate direct FreeFit protocol; only apply to FC21, not arbitrary BLE data.
+//! Direct FreeFit protocol: battery and version verified on WAT-101 hardware.
+//! Activity decoding remains experimental; only apply to FC21.
 pub fn query(kind: i32) -> Option<&'static [u8]> {
     match kind { 0 => Some(&[0x14]), 1 => Some(&[0x1f]), _ => None }
 }
@@ -21,6 +22,10 @@ pub fn describe(p: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn wat101_hardware_responses() {
+        assert_eq!(describe(&[0x94, 0x07]), "Batería: 7%");
+        assert_eq!(describe(&[0x9f, 0x30, 0x35, 0x2d, 0x32, 0x39, 0x2d, 0x31, 0x39, 0x2d, 0x32, 0x38, 0x01, 0x0a]), "Versión: 1.10");
+    }
     #[test] fn commands() { assert_eq!(query(0), Some(&[0x14][..])); assert_eq!(query(1), Some(&[0x1f][..])); assert_eq!(query(2), None); }
     #[test] fn battery() { assert_eq!(describe(&[0x94,75]), "Batería: 75%"); assert!(describe(&[0x94]).is_empty()); assert!(describe(&[0x94,255]).is_empty()); }
     #[test] fn version() { let mut p = [0;15]; p[0]=0x9f; p[12]=1; p[13]=10; assert_eq!(describe(&p[..14]), "Versión: 1.10"); assert!(describe(&p[..13]).is_empty()); }
