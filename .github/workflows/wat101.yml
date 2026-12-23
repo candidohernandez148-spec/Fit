@@ -48,6 +48,9 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
       - run: gradle :app:assembleDebug --stacktrace --info
+      - name: Verify diagnostic APK does not contain private converter binaries
+        run: |
+          python3 -c 'import zipfile; z=zipfile.ZipFile("app/build/outputs/apk/debug/app-debug.apk"); assert not any(n.endswith("/libjl_bmp_convert.so") for n in z.namelist())'
       - uses: actions/upload-artifact@v4
         with:
           name: Fit-WAT101-diagnostic
