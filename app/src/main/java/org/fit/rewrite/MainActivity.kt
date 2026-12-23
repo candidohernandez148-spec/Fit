@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
     private var sportStatus by mutableStateOf("Sin consultar")
     private var dialStatus by mutableStateOf("Sin consultar")
     private var pulseSeries by mutableStateOf(emptyList<Int>())
+    private var historyRevision by mutableStateOf(0)
     private var saved by mutableStateOf(emptyList<String>())
     private lateinit var store: LocalRecords
     private var diagnostics by mutableStateOf(false)
@@ -81,6 +82,7 @@ class MainActivity : ComponentActivity() {
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
         val code = packet.firstOrNull()?.toInt()?.and(255)
+        if(code in listOf(0x95,0x9b,0xdd))historyRevision++
         if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
             saved = store.recent()
             pulseSeries = store.pulseSeries()
@@ -225,6 +227,7 @@ class MainActivity : ComponentActivity() {
                             Text("Ruta GPS recibida")
                             Text(gpsStatus)
                             Text("Los paquetes GPS se guardan localmente. No se combinan rutas de distintas sesiones.")
+                            StructuredHistoryPanel(store,dayOffset,historyRevision)
                             PulseChart(pulseSeries)
                             Text("Registros locales recientes", style = MaterialTheme.typography.titleLarge)
                             if (saved.isEmpty()) Text("Sin registros guardados")
@@ -243,7 +246,7 @@ class MainActivity : ComponentActivity() {
                         
                         var clearConfirm by remember { mutableStateOf(false) }
                         OutlinedButton(onClick = { clearConfirm = true }) { Text("Eliminar registros locales") }
-                        if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); saved = emptyList(); pulseSeries = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
+                        if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); FitSession.resetSports(); historyRevision++; saved = emptyList(); pulseSeries = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
                         OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
                         if (diagnostics) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }

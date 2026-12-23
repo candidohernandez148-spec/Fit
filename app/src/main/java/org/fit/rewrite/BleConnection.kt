@@ -65,9 +65,9 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun start() {
         if (scanner != null || gatt != null) { report("Conexión o búsqueda ya activa"); return }
         stop()
-        if (adapter?.isEnabled != true) { report("Activa Bluetooth"); return }
+        if (adapter?.isEnabled != true) { report("Activa Bluetooth"); onReady(false); return }
         scanner = adapter.bluetoothLeScanner
-        if (scanner == null) { report("Escáner no disponible"); return }
+        if (scanner == null) { report("Escáner no disponible"); onReady(false); return }
         report("Buscando WAT-101")
         scanner?.startScan(scanCallback)
         arm()
@@ -95,7 +95,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (c == null) {
             pending = null
             report("Suscripciones: $subscribed/2; MTU $mtu. Escuchando datos")
-            onReady(dataReady)
+            if(dataReady)onReady(true)else stop()
             return
         }
         val d = c.getDescriptor(Wat101Profile.cccd)
@@ -116,7 +116,7 @@ class BleConnection(private val context: Context, private val report: (String) -
             pending = null; report("Escritura CCCD rechazada: ${c.uuid}"); next(g)
         }
     }
-    fun query(kind: Int) = send(runCatching { NativeCore.queryPacket(kind) }.getOrNull())
+    fun query(kind: Int) { if(kind==3 && dataReady && !queryPending && expectedReply==null && !batchActive && dial==null && zkGroups==null) FitSession.resetSports();send(runCatching { NativeCore.queryPacket(kind) }.getOrNull()) }
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
