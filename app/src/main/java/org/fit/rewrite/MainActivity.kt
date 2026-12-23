@@ -132,7 +132,7 @@ class MainActivity : ComponentActivity() {
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
         val code = packet.firstOrNull()?.toInt()?.and(255)
-        if(code in listOf(0x95,0x9b,0xdd,0x96,0xe1))historyRevision++
+        if(code in listOf(0x93,0xb3,0x95,0x9b,0xdd,0x96,0xe1))historyRevision++
         if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
             saved = store.recent()
             pulseSeries = store.pulseSeries()
@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
             0x85, 0x90, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
-            0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
+            0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty() && (code!=0x93 || DailyHistory.parse(packet)?.day==DailyHistory.today())) activity = decoded
             0x95 -> if (decoded == "Fin de historial de sueño") sleep = if (sleepRecords == 0) "Sin registros recibidos" else "$sleepRecords paquetes recibidos; consultar registros locales" else { sleepRecords++; sleep = "$sleepRecords paquetes recibidos" }
             0x96 -> if (decoded == "Fin de historial de salud") health = if (healthRecords == 0) "Sin registros recibidos" else "$healthRecords paquetes recibidos; consultar registros locales" else { healthRecords++; health = "$healthRecords paquetes recibidos" }
             0xe1 -> if (decoded.isNotEmpty() && decoded!="Sin medición disponible") live = decoded
@@ -175,12 +175,14 @@ class MainActivity : ComponentActivity() {
         pulseSeries = store.pulseSeries()
         ble = FitSession.ensure(applicationContext)
         FitSession.onLog=::append
+        DailyHistory.recent(store.readableDatabase,1).firstOrNull{it.day==DailyHistory.today()}?.let{activity=it.summary()}
+        FitSession.lastSuccessfulSync().takeIf{it>0}?.let{syncStatus="Última sincronización · "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it))}
         FitSession.onSync={syncStatus=it}
         FitSession.onMeasurement={kind,status->activeMeasure=kind;measureStatus=status}
         activeMeasure=FitSession.measurementKind;measureStatus=FitSession.measurementStatus
         syncStatus=FitSession.syncStatus
         FitSession.onPacket=::receive
-        FitSession.onReady={ connected = it; if(!it){sleepRecords=0;healthRecords=0;activeMeasure=null;measureStatus="Reloj desconectado"}; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
+        FitSession.onReady={ connected = it; if(!it){sleepRecords=0;healthRecords=0;activeMeasure=null;measureStatus="Reloj desconectado"}; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = DailyHistory.recent(store.readableDatabase,1).firstOrNull{it.day==DailyHistory.today()}?.summary()?:"Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
         connected=FitSession.connected
         FitSession.replay()
         weatherStatus=FitSession.weather.status

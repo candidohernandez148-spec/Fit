@@ -91,7 +91,9 @@ object FitSession {
     }
     private var clockPending=true
     private var clockFormat=1
-    private val periodic=object:Runnable{override fun run(){if(!wanted)return;if(connected&&!measurementActive)synchronize();main.postDelayed(this,300000)}}
+    private var lastFullSync=0L
+    private var fullSync=true
+    private val periodic=object:Runnable{override fun run(){if(!wanted)return;if(connected&&!measurementActive)synchronize(android.os.SystemClock.elapsedRealtime()-lastFullSync>=1800000L||lastFullSync==0L);main.postDelayed(this,300000)}}
 
     var allowCalls=false
     var alertPackages="com.whatsapp"
@@ -118,20 +120,21 @@ object FitSession {
         if(android.os.SystemClock.elapsedRealtime()>syncDeadline){syncRunning=false;status("Sincronización incompleta");return}
         if(!core.idle){main.postDelayed(this,200);return}
         val y=syncDate.get(java.util.Calendar.YEAR);val m=syncDate.get(java.util.Calendar.MONTH)+1;val d=syncDate.get(java.util.Calendar.DAY_OF_MONTH)
+        if(!fullSync&&syncIndex>=5)syncIndex=8
         when(syncIndex++){
             0->if(clockPending){val now=System.currentTimeMillis();clockPending=false;core.control(3,true,now/1000,java.util.TimeZone.getDefault().getOffset(now)/1000,clockFormat,2)}else core.control(0,true)
             1->core.control(0,true)
             2->core.query(0)
-            3->core.query(1)
+            3->if(fullSync)core.query(1)else Unit
             4->core.history(0,y,m,d)
             5->core.history(1,y,m,d)
             6->core.history(2,y,m,d)
             7->core.query(3)
-            else->{syncRunning=false;status((if(core.failureCount==initialFailures)"Consultas finalizadas · " else "Sincronización parcial · ")+java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date()));weather.refresh();return}
+            else->{syncRunning=false;val ok=core.failureCount==initialFailures;if(ok&&fullSync)lastFullSync=android.os.SystemClock.elapsedRealtime();if(ok)prefs?.edit()?.putLong("lastSync",System.currentTimeMillis())?.apply();status((if(ok)"Sincronizado · " else "Sincronización parcial · ")+java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date()));if(fullSync)weather.refresh();return}
         }
         main.postDelayed(this,400)
     }}
-    fun synchronize(){if(!connected||syncRunning||measurementActive)return;initialFailures=core.failureCount;syncIndex=if(clockPending)0 else 1;syncDate=java.util.Calendar.getInstance();syncRunning=true;syncDeadline=android.os.SystemClock.elapsedRealtime()+150000;status("Sincronizando…");main.removeCallbacks(syncStep);main.post(syncStep)}
+    fun synchronize(full:Boolean=true){if(!connected||syncRunning||measurementActive)return;fullSync=full||clockPending;initialFailures=core.failureCount;syncIndex=if(clockPending)0 else if(fullSync)1 else 2;syncDate=java.util.Calendar.getInstance();syncRunning=true;syncDeadline=android.os.SystemClock.elapsedRealtime()+150000;status("Sincronizando…");main.removeCallbacks(syncStep);main.post(syncStep)}
     private val cached=linkedMapOf<Int,ByteArray>()
     fun ensure(context:Context):BleConnection {
         if(::core.isInitialized)return core
@@ -142,10 +145,11 @@ object FitSession {
         store=LocalRecords(app)
         core=BleConnection(app,{onLog?.invoke(it)},{ready->
             connected=ready
-            if(!ready){cached.clear();finishMeasurement("Reloj desconectado");main.removeCallbacks(findStop);clockPending=true;cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
+            if(!ready){lastFullSync=0L;cached.clear();finishMeasurement("Reloj desconectado");main.removeCallbacks(findStop);clockPending=true;cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
             onReady?.invoke(ready)
         },{packet->
             val code=packet.firstOrNull()?.toInt()?.and(255)
+            DailyHistory.parse(packet)?.let{DailyHistory.put(store.writableDatabase,it)}
             if(code==0xe1||code==0x96)HealthData.parse(packet).forEach{HealthData.put(store.writableDatabase,it)}
             if(code==0x95)HistoryPackets.sleep(packet).forEach{StructuredHistory.putSleep(store.writableDatabase,it)}
             if(code==0x9b && sportActive){
@@ -189,6 +193,7 @@ object FitSession {
         PhoneAlerts.allowed={pkg->allowAlerts && connected && pkg in alertPackages.split(",").map{it.trim()}}
         return core
     }
+    fun lastSuccessfulSync():Long=prefs?.getLong("lastSync",0L)?:0L
     fun autoConnectEnabled()=prefs?.getBoolean("autoConnect",true)?:true
     fun replay(){cached.values.toList().forEach{onPacket?.invoke(it.copyOf())}}
     fun start(context:Context){ensure(context);wanted=true;prefs?.edit()?.putBoolean("autoConnect",true)?.apply();main.removeCallbacks(retry);main.removeCallbacks(periodic);main.postDelayed(periodic,300000);core.start();weather.start()}
