@@ -30,6 +30,9 @@ class MainActivity : ComponentActivity() {
     private var battery by mutableStateOf("—")
     private var version by mutableStateOf("—")
     private var activity by mutableStateOf("Sin datos")
+    private var sleep by mutableStateOf("Sin consultar")
+    private var health by mutableStateOf("Sin consultar")
+    private var live by mutableStateOf("Sin medición disponible")
     private var diagnostics by mutableStateOf(false)
     private lateinit var ble: BleConnection
     private fun receive(packet: ByteArray) {
@@ -37,7 +40,10 @@ class MainActivity : ComponentActivity() {
         when (packet.firstOrNull()?.toInt()?.and(255)) {
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
-            0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
+            0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
+            0x95 -> if (decoded.isNotEmpty()) sleep = decoded
+            0x96 -> if (decoded.isNotEmpty()) health = decoded
+            0xe1 -> if (decoded.isNotEmpty()) live = decoded
         }
     }
     private fun history(kind: Int) {
@@ -56,7 +62,7 @@ class MainActivity : ComponentActivity() {
     private fun connect() { runCatching { ble.start() }.onFailure { append("Error: ${it.javaClass.simpleName}") } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ble = BleConnection(this, ::append, { connected = it; if (!it) { battery = "—"; version = "—"; activity = "Sin datos" } }, ::receive)
+        ble = BleConnection(this, ::append, { connected = it; if (!it) { battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
@@ -86,10 +92,18 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(0) }.onFailure { append("Error de consulta") } }) { Text("Consultar batería") }
                         OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(1) }.onFailure { append("Error de consulta") } }) { Text("Consultar versión") }
                         OutlinedButton(onClick = { runCatching { ble.stop() }; append("Desconectado") }) { Text("Desconectar") }
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("Sueño: $sleep")
+                                Text("Salud: $health")
+                                Text(live)
+                                Text("Estimaciones del reloj; no son mediciones clínicas", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         Text("Consultas de historial (experimentales)")
                         OutlinedButton(enabled = connected, onClick = { history(0) }) { Text("Consultar actividad de hoy") }
-                        OutlinedButton(enabled = connected, onClick = { history(1) }) { Text("Consultar sueño de hoy") }
-                        OutlinedButton(enabled = connected, onClick = { history(2) }) { Text("Consultar mediciones de hoy") }
+                        OutlinedButton(enabled = connected, onClick = { sleep = "Consultando"; history(1) }) { Text("Consultar sueño de hoy") }
+                        OutlinedButton(enabled = connected, onClick = { health = "Consultando"; history(2) }) { Text("Consultar mediciones de hoy") }
                         OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
                         if (diagnostics) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }

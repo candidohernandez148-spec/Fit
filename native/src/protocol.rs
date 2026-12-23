@@ -10,6 +10,21 @@ pub fn describe(p: &[u8]) -> String {
             let v = format!("Versión: {}.{}", p[12], p[13]);
             match p.get(14) { Some(n) => format!("{v}.{n}"), None => v }
         }
+        Some(0x93) if p.len() >= 15 && p[4] == 255 => {
+            let steps = u32::from_be_bytes([p[5],p[6],p[7],p[8]]);
+            let calories = u16::from_be_bytes([p[9],p[10]]);
+            let distance = u32::from_be_bytes([p[11],p[12],p[13],p[14]]);
+            format!("Total diario {:04}-{:02}-{:02}: {steps} pasos; calorías (raw): {calories}; distancia (raw): {distance}",2000+u16::from(p[1]),p[2],p[3])
+        }
+        Some(0x95) if p.len() >= 15 && p[1..3] == [255,255] => "Fin de historial de sueño".into(),
+        Some(0x96) if p.len() >= 19 && p[1..3] == [255,255] => "Fin de historial de salud".into(),
+        Some(0xe1) if p.len() >= 8 => {
+            let mut fields = Vec::new();
+            if p[1] != 0 { fields.push(format!("Pulso del reloj: {} BPM",p[1])); }
+            if p[2] != 0 && p[3] != 0 { fields.push(format!("Presión estimada por reloj: {}/{}",p[2],p[3])); }
+            if (1..=100).contains(&p[4]) { fields.push(format!("SpO2 del reloj: {}%",p[4])); }
+            if fields.is_empty() { "Sin medición disponible".into() } else { fields.join("; ") }
+        }
         Some(0xb2 | 0xb3) if p.len() >= 12 && p[1] == 1 => {
             let steps = u32::from_be_bytes([p[2],p[3],p[4],p[5]]);
             let calories = u16::from_be_bytes([p[6],p[7]]);
@@ -47,4 +62,17 @@ fn history_dates() {
     assert_eq!(history(1,2024,2,29),Some([0x15,24,2,29]));
     assert_eq!(history(2,2026,2,29),None);
     assert_eq!(history(3,2026,12,23),None);
+}
+
+#[cfg(test)]
+#[test]
+fn daily_and_end_markers() {
+    assert_eq!(describe(&[0x93,26,12,23,255,0,0,0,0,0,0,0,0,0,0]),"Total diario 2026-12-23: 0 pasos; calorías (raw): 0; distancia (raw): 0");
+    let mut sleep = [0;15]; sleep[..3].copy_from_slice(&[0x95,255,255]);
+    assert_eq!(describe(&sleep),"Fin de historial de sueño");
+    let mut health = [0;19]; health[..3].copy_from_slice(&[0x96,255,255]);
+    assert_eq!(describe(&health),"Fin de historial de salud");
+    assert_eq!(describe(&[0xe1,72,0,0,0,0,0,0]),"Pulso del reloj: 72 BPM");
+    assert_eq!(describe(&[0xe1,0,0,0,0,0,0,0]),"Sin medición disponible");
+    assert!(describe(&[0xe1,72]).is_empty());
 }
