@@ -16,6 +16,7 @@ class RemoteCameraActivity:ComponentActivity(),SurfaceHolder.Callback {
     private lateinit var status:TextView
     private var active=false
     private var taking=false
+    private var lastCapture=0L
     private val permission=registerForActivityResult(ActivityResultContracts.RequestPermission()){if(it)open()else status.text="Permiso denegado"}
     override fun onCreate(b:Bundle?){super.onCreate(b)
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL}
@@ -38,9 +39,10 @@ class RemoteCameraActivity:ComponentActivity(),SurfaceHolder.Callback {
             .onFailure{closeCamera();status.text="Cámara no disponible"}
     }
     private fun capture(){
-        val c=camera?:return;if(!active||taking)return;taking=true
+        val c=camera?:return;val now=android.os.SystemClock.elapsedRealtime();if(!active||taking||now-lastCapture<400)return;lastCapture=now;taking=true
         runCatching{c.takePicture(null,null,Camera.PictureCallback{data,cam->
             try{if(data!=null&&active){val dir=File(filesDir,"photos").apply{mkdirs()};val f=File(dir,"fit-${System.currentTimeMillis()}.jpg");f.writeBytes(data);status.text="Foto guardada en Fit: ${f.name}"}}
+            catch(e:Exception){status.text="No se pudo guardar la foto"}
             finally{taking=false;if(active&&camera===cam)runCatching{cam.startPreview()}}
         })}.onFailure{taking=false;status.text="No se pudo capturar"}
     }

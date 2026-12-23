@@ -14,7 +14,6 @@ fun WatchSettings(connected:Boolean, send:(Int,IntArray)->Unit) {
     Text("Configuración avanzada (experimental)",style=MaterialTheme.typography.titleMedium)
     Text("Los cambios se envían al reloj solo tras confirmación. Verifica su compatibilidad.")
     OutlinedButton(enabled=connected,onClick={selected=0;values=listOf("70","30","170","70","0","8000");error=""}) {Text("Perfil personal")}
-    OutlinedButton(enabled=connected,onClick={selected=1;values=List(5){listOf("0","7","0","0")}.flatten();error=""}) {Text("Configurar cinco alarmas")}
     OutlinedButton(enabled=connected,onClick={selected=2;values=listOf("1","7","0","22","0","60");error=""}) {Text("Recordatorio de agua")}
     if(selected>=0) {
         val labels=when(selected){

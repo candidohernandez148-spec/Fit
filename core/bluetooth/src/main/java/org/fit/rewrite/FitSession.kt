@@ -136,23 +136,32 @@ object FitSession {
     }}
     fun synchronize(full:Boolean=true){if(!connected||syncRunning||measurementActive)return;fullSync=full||clockPending;initialFailures=core.failureCount;syncIndex=if(clockPending)0 else if(fullSync)1 else 2;syncDate=java.util.Calendar.getInstance();syncRunning=true;syncDeadline=android.os.SystemClock.elapsedRealtime()+150000;status("Sincronizando…");main.removeCallbacks(syncStep);main.post(syncStep)}
     private val cached=linkedMapOf<Int,ByteArray>()
+    var alarmValues:List<WatchEvents.Alarm>?=null;private set
+    var alarmRevision=0;private set
+    var sportEvent="Sin eventos deportivos";private set
+    var allowFindPhone=true
+        set(value){field=value;prefs?.edit()?.putBoolean("findPhone",value)?.apply();if(!value)WatchEvents.stopPhone()}
+    fun setAlarms(values:List<WatchEvents.Alarm>){if(connected&&alarmValues!=null)core.alarms(values)}
     fun ensure(context:Context):BleConnection {
         if(::core.isInitialized)return core
         val app=context.applicationContext
         prefs=app.getSharedPreferences("fit_session",Context.MODE_PRIVATE)
         allowMedia=prefs?.getBoolean("media",true)?:true
         clockFormat=if(android.text.format.DateFormat.is24HourFormat(app))1 else 2
+        allowFindPhone=prefs?.getBoolean("findPhone",true)?:true
         store=LocalRecords(app)
         core=BleConnection(app,{onLog?.invoke(it)},{ready->
             connected=ready
-            if(!ready){lastFullSync=0L;cached.clear();finishMeasurement("Reloj desconectado");main.removeCallbacks(findStop);clockPending=true;cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
+            if(!ready){lastFullSync=0L;cached.clear();alarmValues=null;alarmRevision++;WatchEvents.stopPhone();finishMeasurement("Reloj desconectado");main.removeCallbacks(findStop);clockPending=true;cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
             onReady?.invoke(ready)
         },{packet->
             val code=packet.firstOrNull()?.toInt()?.and(255)
             DailyHistory.parse(packet)?.let{DailyHistory.put(store.writableDatabase,it)}
             if(code==0xe1||code==0x96)HealthData.parse(packet).forEach{HealthData.put(store.writableDatabase,it)}
             if(code==0x95)HistoryPackets.sleep(packet).forEach{StructuredHistory.putSleep(store.writableDatabase,it)}
-            if(code==0x9b && sportActive){
+            val sportState=WatchEvents.sportState(packet)
+            if(sportState!=null){sportEvent="Evento deportivo: estado $sportState";onLog?.invoke(sportEvent)}
+            if(code==0x9b && sportActive && sportState==null){
                 routes.header(packet)
                 val sessions=sport.accept(packet)
                 if(sessions!=null){
@@ -170,8 +179,8 @@ object FitSession {
                 }
             }
             val d=runCatching{NativeCore.describePacket(packet)}.getOrDefault("")
-            if(d.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !d.startsWith("Fin de") && d!="Sin medición disponible") store.add(code?:0,d)
-            if(code in listOf(0x83,0x94,0x9f,0x93,0xe1,0xb3,0x95,0x96,0x02,0x9b,0xdd))cached[(code?:0)*256+(if(code==2)packet.getOrNull(1)?.toInt()?:0 else 0)]=packet.copyOf()
+            if(sportState==null && d.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !d.startsWith("Fin de") && d!="Sin medición disponible") store.add(code?:0,d)
+            if(sportState==null && code in listOf(0x83,0x94,0x9f,0x93,0xe1,0xb3,0x95,0x96,0x02,0x9b,0xdd))cached[(code?:0)*256+(if(code==2)packet.getOrNull(1)?.toInt()?:0 else 0)]=packet.copyOf()
             measurementPacket(packet)
             if(code==0x99 && packet.size>=2){
                 val action=packet[1].toInt() and 255
@@ -185,6 +194,15 @@ object FitSession {
                     }
                 }
             }
+            WatchEvents.alarms(packet)?.let{alarmValues=it;alarmRevision++}
+            if(code==0x02&&packet.size>=2&&packet[1].toInt() in listOf(2,3,4)){
+                val key="config_"+packet[1].toInt()
+                prefs?.edit()?.putString(key,android.util.Base64.encodeToString(packet,android.util.Base64.NO_WRAP))?.apply()
+            }
+            if(code==0x53&&packet.size==2&&packet[1].toInt() in 0..1){if(allowFindPhone||packet[1].toInt()==0)WatchEvents.findPhone(app,packet[1].toInt()==1);onLog?.invoke("Buscar teléfono: "+if(packet[1].toInt()==1)"solicitud de inicio" else "detención")}
+            if(code==0x0d){val now=System.currentTimeMillis();core.control(3,true,now/1000,java.util.TimeZone.getDefault().getOffset(now)/1000,clockFormat,2)}
+            if(code==0x41&&packet.size>=3&&packet[1].toInt()==4&&allowMedia){runCatching{val audio=app.getSystemService(android.media.AudioManager::class.java);audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC,(packet[2].toInt() and 255).coerceAtMost(audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)),0)};lastMediaEvent="Volumen absoluto recibido"}
+            if(code==0x54&&packet.size==8)onLog?.invoke("Información de Bluetooth clásico recibida (dirección omitida)")
             if(code==0xa2)cameraEvent?.invoke(packet)
             onPacket?.invoke(packet)
         })
@@ -199,5 +217,5 @@ object FitSession {
     fun start(context:Context){ensure(context);wanted=true;prefs?.edit()?.putBoolean("autoConnect",true)?.apply();main.removeCallbacks(retry);main.removeCallbacks(periodic);main.postDelayed(periodic,300000);core.start();weather.start()}
     fun resetSports(){sport.reset();routes.reset();sportGeneration++;sportActive=true}
     fun cancelSports(){sport.reset();routes.reset();sportGeneration++;sportActive=false}
-    fun stop(){wanted=false;prefs?.edit()?.putBoolean("autoConnect",false)?.apply();main.removeCallbacks(periodic);main.removeCallbacks(retry);main.removeCallbacks(syncStep);syncRunning=false;main.removeCallbacks(findStop);finishMeasurement("Reloj desconectado");cancelSports();if(::core.isInitialized){weather.stop();core.stop()};allowAlerts=false;allowCalls=false}
+    fun stop(){WatchEvents.stopPhone();wanted=false;prefs?.edit()?.putBoolean("autoConnect",false)?.apply();main.removeCallbacks(periodic);main.removeCallbacks(retry);main.removeCallbacks(syncStep);syncRunning=false;main.removeCallbacks(findStop);finishMeasurement("Reloj desconectado");cancelSports();if(::core.isInitialized){weather.stop();core.stop()};allowAlerts=false;allowCalls=false}
 }

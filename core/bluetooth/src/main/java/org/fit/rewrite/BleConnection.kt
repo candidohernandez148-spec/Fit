@@ -91,7 +91,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (c == null) {
             pending = null
             report("Suscripciones: $subscribed/2; MTU $mtu. Escuchando datos")
-            if(dataReady)onReady(true)else stop()
+            if(dataReady){runCatching{g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_BALANCED)};if(Build.VERSION.SDK_INT>=26)runCatching{g.readPhy()};onReady(true)}else stop()
             return
         }
         val d = c.getDescriptor(Wat101Profile.cccd)
@@ -115,6 +115,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun query(kind: Int) { if(kind !in listOf(0,1,3))return; send(runCatching { NativeCore.queryPacket(kind) }.getOrNull()) }
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
+    fun alarms(values:List<WatchEvents.Alarm>){send(WatchEvents.alarmPacket(values))}
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     fun measure(kind:Int,enable:Boolean):Boolean{if(kind !in 0..2||!idle)return false;send(runCatching{NativeCore.extraPacket(0,intArrayOf(kind,if(enable)1 else 0),"")}.getOrNull());return queryPending||retryPacket!=null}
     fun extra(kind: Int, values: IntArray, message: String = "") {if(kind!=6)send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())}
@@ -203,6 +204,8 @@ class BleConnection(private val context: Context, private val report: (String) -
         }
     }
     private val callback = object : BluetoothGattCallback() {
+        override fun onPhyRead(g:BluetoothGatt,txPhy:Int,rxPhy:Int,status:Int){handler.post{if(gatt===g)report("PHY TX=$txPhy RX=$rxPhy estado=$status")}}
+
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
             handler.post {
                 if (gatt !== g || !queryPending || c.uuid != Wat101Profile.data.write) return@post
@@ -266,13 +269,13 @@ class BleConnection(private val context: Context, private val report: (String) -
                 val hex = runCatching { NativeCore.packetHex(copy) }.getOrElse {
                     copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
                 }
-                report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x23,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
+                report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x23,0x73,0xdd,0x54)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
                 if(c.uuid==Wat101Profile.jl.notify&&copy.size==2&&copy[0].toInt().and(255)==0x99&&copy[1].toInt() in 0..6){report("Evento musical candidato en AE02");onPacket(copy)}
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
                     if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0}
                     if(code==0x98 && copy.size>=9 && copy[1].toInt()==0x55){displayWidth=((copy[3].toInt() and 255) shl 8)+(copy[4].toInt() and 255);displayHeight=((copy[5].toInt() and 255) shl 8)+(copy[6].toInt() and 255)}
-                    if (code != null && code == expectedReply) {
+                    if (code != null && code == expectedReply && WatchEvents.sportState(copy)==null) {
                         val terminal = when(code) {
                             0xe0 -> copy.size>=3 && expectedMeasure?.first==copy[1].toInt() && copy[2].toInt() in 0..1
                             0x9b -> copy.size >= 4 && copy.sliceArray(1..3).all { it.toInt() == -1 }

@@ -140,10 +140,10 @@ class MainActivity : ComponentActivity() {
         when (packet.firstOrNull()?.toInt()?.and(255)) {
             0xdd -> if(decoded.isNotEmpty()) gpsStatus=decoded
             0x99 -> Unit
-            0xa2 -> if(packet.getOrNull(1)?.toInt()==3 && allowCamera && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { allowCamera=false;PhoneIntegrations.camera(this) }
+            0xa2 -> if(packet.getOrNull(1)?.toInt()?.and(255)==0xa1 && allowCamera && FitSession.cameraEvent==null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { startActivity(android.content.Intent(this,RemoteCameraActivity::class.java)) }
             0x9b -> if (decoded.isNotEmpty()) sportStatus = if(decoded.startsWith("Fin de")) "Sin sesiones nuevas o consulta finalizada" else decoded
             0x83 -> {if(decoded.isNotEmpty()) capabilities=decoded}
-            0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
+            0x02 -> if (packet.getOrNull(1)?.toInt() == 3) {alarmState=decoded+" · "+FitSession.alarmRevision;historyRevision++}
             0xe0 -> if(decoded.isNotEmpty())deviceReply=decoded
             0x85, 0x90, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
@@ -234,12 +234,16 @@ class MainActivity : ComponentActivity() {
                             Text(capabilities)
                             Text(alarmState)
                             MusicPanel(allowMedia){allowMedia=it;FitSession.allowMedia=it}
-                            Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Abrir cámara del sistema con evento")}
+                            Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Permitir abrir cámara remota desde el reloj")}
                             OutlinedButton(enabled=connected,onClick={startActivity(android.content.Intent(this@MainActivity,RemoteCameraActivity::class.java))}) {Text("Cámara remota con captura")}
                             Row {Switch(checked=allowCalls,onCheckedChange={if(it)callPermission.launch(Manifest.permission.READ_PHONE_STATE) else {allowCalls=false;FitSession.allowCalls=false}});Text("Avisar llamadas entrantes")}
                             WeatherSettings(connected) { lat,lon -> FitSession.weather.configure(lat,lon);weatherStatus="Configuración meteorológica guardada" }
                             Text(weatherStatus)
                             ContactSettings(connected) { text -> ble.sendContacts(text) }
+                            AlarmEditor(connected,FitSession.alarmValues){FitSession.setAlarms(it)}
+                            var findPhoneEnabled by remember{mutableStateOf(FitSession.allowFindPhone)}
+                            Row{Switch(checked=findPhoneEnabled,onCheckedChange={findPhoneEnabled=it;FitSession.allowFindPhone=it});Text("Permitir buscar teléfono desde reloj")}
+                            OutlinedButton(onClick={WatchEvents.stopPhone()}){Text("Silenciar búsqueda de teléfono")}
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
                             ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
                             OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }
