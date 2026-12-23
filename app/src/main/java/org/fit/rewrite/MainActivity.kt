@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Bundle
 import android.content.pm.PackageManager
 import androidx.activity.ComponentActivity
+import androidx.lifecycle.ViewModelProvider
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
@@ -27,56 +28,105 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 
-object NativeCore {
-    init { System.loadLibrary("fit_core") }
-    external fun heartRate(packet: ByteArray): Int
-    external fun packetHex(packet: ByteArray): String
-    external fun queryPacket(kind: Int): ByteArray
-    external fun describePacket(packet: ByteArray): String
-    external fun controlPacket(kind: Int, enabled: Boolean, epoch: Long, offset: Int, format: Int, lang: Int): ByteArray
-    external fun settingsPacket(kind: Int, values: IntArray): ByteArray
-    external fun extraPacket(kind: Int, values: IntArray, message: String): ByteArray
-    external fun messageFramesZk(kind:Int,message:String):ByteArray
-    external fun messageFrames(kind:Int, message:String):ByteArray
-    external fun contactFrames(contacts:String):ByteArray
-    external fun weatherJl(values:IntArray):ByteArray
-    external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
-}
 class MainActivity : ComponentActivity() {
-    private var log by mutableStateOf("Diagnóstico local WAT-101")
-    private var connected by mutableStateOf(false)
-    private var battery by mutableStateOf("—")
-    private var version by mutableStateOf("—")
-    private var activity by mutableStateOf("Sin datos")
-    private var sleep by mutableStateOf("Sin consultar")
-    private var health by mutableStateOf("Sin consultar")
-    private var live by mutableStateOf("Sin medición disponible")
-    private var capabilities by mutableStateOf("Consulta las capacidades del reloj")
-    private var alarmState by mutableStateOf("Sin configuración recibida")
-    private var deviceReply by mutableStateOf("Sin respuesta de configuración")
-    private var allowMedia by mutableStateOf(false)
-    private var allowCamera by mutableStateOf(false)
-    private var weatherStatus by mutableStateOf("Desactivado")
-    private var allowCalls by mutableStateOf(false)
-    private var gpsStatus by mutableStateOf("Sin ruta recibida")
+    private val model by lazy { ViewModelProvider(this)[FitViewModel::class.java] }
+    private var log: String
+        get()=model.log
+        set(value){model.log=value}
+    private var connected: Boolean
+        get()=model.connected
+        set(value){model.connected=value}
+    private var battery: String
+        get()=model.battery
+        set(value){model.battery=value}
+    private var version: String
+        get()=model.version
+        set(value){model.version=value}
+    private var activity: String
+        get()=model.activity
+        set(value){model.activity=value}
+    private var sleep: String
+        get()=model.sleep
+        set(value){model.sleep=value}
+    private var health: String
+        get()=model.health
+        set(value){model.health=value}
+    private var live: String
+        get()=model.live
+        set(value){model.live=value}
+    private var capabilities: String
+        get()=model.capabilities
+        set(value){model.capabilities=value}
+    private var alarmState: String
+        get()=model.alarmState
+        set(value){model.alarmState=value}
+    private var deviceReply: String
+        get()=model.deviceReply
+        set(value){model.deviceReply=value}
+    private var allowMedia: Boolean
+        get()=model.allowMedia
+        set(value){model.allowMedia=value}
+    private var allowCamera: Boolean
+        get()=model.allowCamera
+        set(value){model.allowCamera=value}
+    private var weatherStatus: String
+        get()=model.weatherStatus
+        set(value){model.weatherStatus=value}
+    private var allowCalls: Boolean
+        get()=model.allowCalls
+        set(value){model.allowCalls=value}
+    private var gpsStatus: String
+        get()=model.gpsStatus
+        set(value){model.gpsStatus=value}
+    private var allowAlerts: Boolean
+        get()=model.allowAlerts
+        set(value){model.allowAlerts=value}
+    private var alertPackages: String
+        get()=model.alertPackages
+        set(value){model.alertPackages=value}
+    private var section: Int
+        get()=model.section
+        set(value){model.section=value}
+    private var syncStatus: String
+        get()=model.syncStatus
+        set(value){model.syncStatus=value}
+    private var confirmClock: Boolean
+        get()=model.confirmClock
+        set(value){model.confirmClock=value}
+    private var sportStatus: String
+        get()=model.sportStatus
+        set(value){model.sportStatus=value}
+    private var pulseSeries: List<Int>
+        get()=model.pulseSeries
+        set(value){model.pulseSeries=value}
+    private var historyRevision: Int
+        get()=model.historyRevision
+        set(value){model.historyRevision=value}
+    private var saved: List<String>
+        get()=model.saved
+        set(value){model.saved=value}
+    private var diagnostics: Boolean
+        get()=model.diagnostics
+        set(value){model.diagnostics=value}
+    private var dayOffset: Int
+        get()=model.dayOffset
+        set(value){model.dayOffset=value}
+    private var sleepRecords: Int
+        get()=model.sleepRecords
+        set(value){model.sleepRecords=value}
+    private var healthRecords: Int
+        get()=model.healthRecords
+        set(value){model.healthRecords=value}
+    private var activeMeasure: Int?
+        get()=model.activeMeasure
+        set(value){model.activeMeasure=value}
+    private var measureStatus: String
+        get()=model.measureStatus
+        set(value){model.measureStatus=value}
+
     private val callPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowCalls=it;FitSession.allowCalls=it }
     private val callReceiver=object:android.content.BroadcastReceiver(){override fun onReceive(context:android.content.Context?,intent:android.content.Intent?){if(!allowCalls||!connected)return;when(intent?.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE)){android.telephony.TelephonyManager.EXTRA_STATE_RINGING->ble.extra(3,intArrayOf(1));android.telephony.TelephonyManager.EXTRA_STATE_IDLE,android.telephony.TelephonyManager.EXTRA_STATE_OFFHOOK->ble.extra(3,intArrayOf(0))}}}
-    private var allowAlerts by mutableStateOf(false)
-    private var alertPackages by mutableStateOf("com.whatsapp")
-    private var section by mutableStateOf(0)
-    private var syncStatus by mutableStateOf("Sin sincronizar")
-    private var confirmClock by mutableStateOf(false)
-    private var sportStatus by mutableStateOf("Sin consultar")
-    private var pulseSeries by mutableStateOf(emptyList<Int>())
-    private var historyRevision by mutableStateOf(0)
-    private var saved by mutableStateOf(emptyList<String>())
     private lateinit var store: LocalRecords
-    private var diagnostics by mutableStateOf(false)
-    private var dayOffset by mutableStateOf(0)
-    private var sleepRecords = 0
-    private var healthRecords = 0
-    private var activeMeasure by mutableStateOf<Int?>(null)
-    private var measureStatus by mutableStateOf("Selecciona una medición")
     private fun selectedDate() = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_MONTH, -dayOffset) }
     private lateinit var ble: BleConnection
     private fun receive(packet: ByteArray) {
@@ -146,16 +196,7 @@ class MainActivity : ComponentActivity() {
                 ){padding->
                     Column(modifier=Modifier.fillMaxSize().padding(padding).padding(horizontal=18.dp).verticalScroll(rememberScrollState()).padding(top=8.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                         if(!ready)Text("Motor Rust no disponible",color=MaterialTheme.colorScheme.error)
-                        if(section==0){
-                            FitOverview(connected,battery,version,activity,syncStatus)
-                            Button(enabled=connected,onClick={FitSession.synchronize()},modifier=Modifier.fillMaxWidth()){Text("Sincronizar ahora")}
-                            if(!connected)Button(onClick={if(permissions().all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED})connect()else request.launch(permissions())},modifier=Modifier.fillMaxWidth()){Text("Conectar reloj")}
-                            FitSection("Tu bienestar")
-                            FitSummary("Sueño",sleep)
-                            FitSummary("Salud",health)
-                            FitSummary("Deporte",sportStatus)
-                            OutlinedButton(onClick={section=1},modifier=Modifier.fillMaxWidth()){Text("Ver historial completo")}
-                        }
+                        if(section==0)HomeScreen(connected,battery,version,activity,syncStatus,sleep,health,sportStatus,onSync={FitSession.synchronize()},onConnect={if(permissions().all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED})connect()else request.launch(permissions())},onHistory={section=1})
                         if (section == 2) {
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -244,27 +285,13 @@ class MainActivity : ComponentActivity() {
                             OutlinedButton(enabled = saved.isNotEmpty(), onClick = { clipboard.setText(AnnotatedString(saved.joinToString("\n"))) }) { Text("Copiar últimos registros (datos privados)") }
                             saved.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
-                        if (section == 3) {
-                        FitSection("Privacidad y avisos")
-                        Text("Datos almacenados únicamente en este teléfono")
-                        Text("Avisos del teléfono (experimental)")
-                        Row { Switch(checked=allowAlerts,onCheckedChange={allowAlerts=it;FitSession.allowAlerts=it});Text("Reenviar avisos seleccionados con conexión activa") }
-                        Text("Reenvío opcional de título y texto al reloj mientras Fit mantiene la sesión. No se guardan los avisos ni se envían a Internet.")
-                        OutlinedTextField(value=alertPackages,onValueChange={alertPackages=it;FitSession.alertPackages=it},label={Text("Paquetes permitidos, separados por coma")},singleLine=true)
-                        OutlinedButton(onClick={startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}) {Text("Autorizar acceso a notificaciones en Android")}
-                        Text("Solo se reenvían paquetes de la lista; si el canal está ocupado se omite el aviso. El código de tipo 1 requiere validación física.")
-                        OutlinedButton(enabled=connected && allowAlerts,onClick={PhoneAlerts.deliver?.invoke(1,"Fit: aviso de prueba")}) {Text("Probar aviso")}
-                        
-                        var clearConfirm by remember { mutableStateOf(false) }
-                        OutlinedButton(onClick = { clearConfirm = true }) { Text("Eliminar registros locales") }
-                        if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); FitSession.cancelSports(); historyRevision++; saved = emptyList(); pulseSeries = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
-                        OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
-                        if (diagnostics) {
-                        OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }
-                        OutlinedButton(onClick = { log = "" }) { Text("Limpiar registro") }
-                        Text(log)
-                        }
-                        }
+                        if(section==3)SettingsScreen(connected,allowAlerts,alertPackages,diagnostics,log,
+                            onAlerts={allowAlerts=it;FitSession.allowAlerts=it},onPackages={alertPackages=it;FitSession.alertPackages=it},
+                            onPermission={startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))},
+                            onTest={PhoneAlerts.deliver?.invoke(1,"Fit: aviso de prueba")},
+                            onClear={store.clear();FitSession.cancelSports();historyRevision++;saved=emptyList();pulseSeries=emptyList()},
+                            onDiagnostics={diagnostics=it},onClearLog={log=""})
+
                     }
                 }
             }
