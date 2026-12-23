@@ -32,6 +32,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     private var zkAck:Int?=null
     private var zkPacketSize=0
     private var zkStoreId=false
+    private var zkHideDate=false
     private val zkTimeout=Runnable { finishZk("Esfera avanzada: tiempo de espera agotado") }
     private var dialIndex = 0
     private var dialRetries = 0
@@ -75,7 +76,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun stop() {
         handler.removeCallbacks(replyTimeout)
         handler.removeCallbacks(dialTimeout); dial=null;dialAck=null
-        handler.removeCallbacks(zkTimeout);zkGroups=null;zkAck=null;zkPacketSize=0;zkStoreId=false
+        handler.removeCallbacks(zkTimeout);zkGroups=null;zkAck=null;zkPacketSize=0;zkStoreId=false;zkHideDate=false
         handler.removeCallbacks(nextFrame); outgoing.clear(); batchActive = false
         deviceMode=null;dialMode=null;displayWidth=0;displayHeight=0
         expectedReply = null; lastHistory = null; lastHistoryAt = 0L
@@ -126,10 +127,10 @@ class BleConnection(private val context: Context, private val report: (String) -
         val p=runCatching { if(deviceMode==6) NativeCore.weatherJl(values) else if(deviceMode==0) NativeCore.extraPacket(2,intArrayOf(values[0],if(values[1]<=0)1 else 0,kotlin.math.abs(values[1])),"") else byteArrayOf() }.getOrNull() ?: return false
         if(p.isEmpty())return false;send(p);return queryPending
     }
-    fun sendZkDial(data:ByteArray,id:String):Boolean {
+    fun sendZkDial(data:ByteArray,id:String,custom:Boolean=false,direction:Int=5,color:Int=65535,showDate:Boolean=true):Boolean {
         if(!dataReady || dialMode==null || dialMode==0 || zkPacketSize<21 || queryPending || expectedReply!=null || batchActive || dial!=null || zkGroups!=null || pending!=null || queue.isNotEmpty()) return false
-        if(zkStoreId && id.isBlank()) {report("Esfera: identificador requerido");return false}
-        val packed=runCatching{NativeCore.zkDial(data,minOf(zkPacketSize,mtu-3),if(zkStoreId)id else "")}.getOrNull() ?: return false
+        if(!custom && zkStoreId && id.isBlank()) {report("Esfera: identificador requerido");return false}
+        val packed=runCatching{NativeCore.zkDial(data,minOf(zkPacketSize,mtu-3),if(zkStoreId&&!custom)id else "")}.getOrNull() ?: return false
         val groups=mutableListOf<List<ByteArray>>();var group=mutableListOf<ByteArray>();var i=0
         while(i+2<=packed.size){
             val n=((packed[i].toInt() and 255) shl 8)+(packed[i+1].toInt() and 255);i+=2
@@ -138,6 +139,14 @@ class BleConnection(private val context: Context, private val report: (String) -
             group.add(packed.copyOfRange(i,i+n));i+=n
         }
         if(i!=packed.size || group.isNotEmpty() || groups.size<2)return false
+        if(custom){
+            if(dialMode!=3 || direction !in 0..255 || color !in 0..65535)return false
+            val header=groups[0].single().let{if(zkHideDate)it.copyOf(22)else it.copyOf()}
+            val payload=minOf(zkPacketSize,mtu-3)-14;val count=(data.size+payload-1)/payload
+            header[4]=(count shr 8).toByte();header[5]=count.toByte();header[13]=1;header[15]=direction.toByte();header[17]=(color shr 8).toByte();header[18]=color.toByte()
+            if(zkHideDate)header[21]=if(showDate)1 else 0
+            groups[0]=listOf(header)
+        }
         zkGroups=groups;zkGroup=0;zkIndex=0;zkAck=null
         pumpZk();return queryPending
     }
@@ -320,7 +329,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x23,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
-                    if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0;zkStoreId=(copy.getOrNull(28)?.toInt()?.and(64)?:0)!=0}
+                    if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0;zkStoreId=(copy.getOrNull(28)?.toInt()?.and(64)?:0)!=0;zkHideDate=(copy.getOrNull(30)?.toInt()?.and(1)?:0)!=0}
                     if(code==0x98 && copy.size>=9 && copy[1].toInt()==0x55){displayWidth=((copy[3].toInt() and 255) shl 8)+(copy[4].toInt() and 255);displayHeight=((copy[5].toInt() and 255) shl 8)+(copy[6].toInt() and 255)}
                     if(code==0xe4 && copy.size>=17 && copy[1].toInt()==0x53){zkPacketSize=((copy[11].toInt() and 255) shl 8)+(copy[12].toInt() and 255);displayWidth=((copy[13].toInt() and 255) shl 8)+(copy[14].toInt() and 255);displayHeight=((copy[15].toInt() and 255) shl 8)+(copy[16].toInt() and 255)}
                     if(code==0xe4 && zkGroups!=null && copy.size>=3){

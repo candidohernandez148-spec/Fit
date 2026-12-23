@@ -50,8 +50,17 @@ class MainActivity : ComponentActivity() {
     private var allowCamera by mutableStateOf(false)
     private var displayMode by mutableStateOf<Int?>(null)
     private var weatherStatus by mutableStateOf("Desactivado")
+    private var personalBusy by mutableStateOf(false)
+    private var personalRevision by mutableStateOf(0)
+    private var personalUrl by mutableStateOf("")
+    private var customDial=false
+    private fun personalWork(work:()->PersonalDials.Entry){
+        if(personalBusy)return
+        personalBusy=true
+        Thread{val result=runCatching{work()};runOnUiThread{if(isDestroyed)return@runOnUiThread;personalBusy=false;result.onSuccess{entry->dialFile=PersonalDials.read(entry);customDial=entry.custom;dialConfirm=true;personalRevision++}.onFailure{append("Esfera: "+(it.message?:"conversor no disponible"))}}}.start()
+    }
     private val imagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null) {dialFile=runCatching{DialImage.convert(this,uri,ble.displayWidth,ble.displayHeight)}.getOrNull();dialConfirm=dialFile?.isNotEmpty()==true;if(!dialConfirm)append("No se pudo convertir la imagen")}
+        if(uri!=null && displayMode==3){val w=ble.displayWidth;val h=ble.displayHeight;personalWork{PersonalDials.create(applicationContext,uri,w,h)}} else if(uri!=null) {customDial=false;dialFile=runCatching{DialImage.convert(this,uri,ble.displayWidth,ble.displayHeight)}.getOrNull();dialConfirm=dialFile?.isNotEmpty()==true;if(!dialConfirm)append("No se pudo convertir la imagen")}
     }
     private var allowCalls by mutableStateOf(false)
     private var dialFile by mutableStateOf<ByteArray?>(null)
@@ -59,7 +68,7 @@ class MainActivity : ComponentActivity() {
     private var dialConfirm by mutableStateOf(false)
     private var gpsStatus by mutableStateOf("Sin ruta recibida")
     private val dialPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        dialFile = uri?.let { runCatching { contentResolver.openInputStream(it)?.use { s -> val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=s.read(buf);if(n<0)break;if(out.size()+n>524288)error("Archivo demasiado grande");out.write(buf,0,n)};out.toByteArray() } }.getOrNull() }; dialConfirm=dialFile?.isNotEmpty()==true
+        customDial=false;dialFile = uri?.let { runCatching { contentResolver.openInputStream(it)?.use { s -> val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=s.read(buf);if(n<0)break;if(out.size()+n>524288)error("Archivo demasiado grande");out.write(buf,0,n)};out.toByteArray() } }.getOrNull() }; dialConfirm=dialFile?.isNotEmpty()==true
     }
     private val callPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowCalls=it;FitSession.allowCalls=it }
     private val callReceiver=object:android.content.BroadcastReceiver(){override fun onReceive(context:android.content.Context?,intent:android.content.Intent?){if(!allowCalls||!connected)return;when(intent?.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE)){android.telephony.TelephonyManager.EXTRA_STATE_RINGING->ble.extra(3,intArrayOf(1));android.telephony.TelephonyManager.EXTRA_STATE_IDLE,android.telephony.TelephonyManager.EXTRA_STATE_OFFHOOK->ble.extra(3,intArrayOf(0))}}}
@@ -174,11 +183,19 @@ class MainActivity : ComponentActivity() {
                             Text(alarmState)
                             Text("Información de pantalla: $dialStatus")
                             OutlinedButton(enabled=connected,onClick={ble.query(if(displayMode==0) 2 else 4)}) { Text("Consultar resolución de esfera") }
-                            OutlinedButton(enabled=connected && displayMode==0 && ble.deviceMode==0 && ble.displayWidth>0 && ble.displayHeight>0,onClick={imagePicker.launch(arrayOf("image/*"))}) {Text("Crear esfera RGB565 desde imagen")}
-                            Text("Esferas avanzadas: importa un archivo watch/BIN compatible con el modelo. Consulta primero la resolución.")
+                            OutlinedButton(enabled=connected && !personalBusy && (displayMode==3 || (displayMode==0 && ble.deviceMode==0)) && ble.displayWidth>0 && ble.displayHeight>0,onClick={imagePicker.launch(arrayOf("image/*"))}) {Text(if(displayMode==3)"Crear esfera Jieli desde imagen" else "Crear esfera RGB565 desde imagen")}
+                            Text("Esferas avanzadas: utiliza archivos compatibles con el modelo.")
+                            if(displayMode==3 && ble.displayWidth>0 && ble.displayHeight>0){
+                                val w=ble.displayWidth;val h=ble.displayHeight
+                                OutlinedTextField(value=personalUrl,onValueChange={personalUrl=it},label={Text("URL HTTPS de esfera compatible")},singleLine=true)
+                                OutlinedButton(enabled=!personalBusy && personalUrl.startsWith("https://"),onClick={val url=personalUrl;personalWork{PersonalDials.download(applicationContext,url,w,h)}}){Text("Descargar a biblioteca local")}
+                                if(personalBusy)Text("Procesando archivo…")
+                                val entries=remember(w,h,personalRevision){PersonalDials.list(applicationContext,w,h)}
+                                entries.forEach{entry->OutlinedButton(enabled=!personalBusy,onClick={runCatching{PersonalDials.read(entry)}.onSuccess{dialFile=it;customDial=entry.custom;dialConfirm=true}.onFailure{append("No se pudo leer esfera")}}){Text((if(entry.custom)"Fotografía" else "Descarga")+" · "+entry.file.name.take(8))}}
+                            }
                             if(displayMode!=null && displayMode!=0) OutlinedTextField(value=advancedDialId,onValueChange={advancedDialId=it},label={Text("Identificador de esfera (si requerido)")},singleLine=true)
                             OutlinedButton(enabled=connected && displayMode!=null,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
-                            if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{if(displayMode==0)ble.sendDial(it) else ble.sendZkDial(it,advancedDialId)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
+                            if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{if(displayMode==0)ble.sendDial(it) else ble.sendZkDial(it,advancedDialId,customDial)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
                             Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it;FitSession.allowMedia=it});Text("Permitir control multimedia")}
                             Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Abrir cámara del sistema con evento")}
                             OutlinedButton(enabled=connected,onClick={startActivity(android.content.Intent(this@MainActivity,RemoteCameraActivity::class.java))}) {Text("Cámara remota con captura")}
