@@ -34,6 +34,10 @@ class MainActivity : ComponentActivity() {
     private var health by mutableStateOf("Sin consultar")
     private var live by mutableStateOf("Sin medición disponible")
     private var diagnostics by mutableStateOf(false)
+    private var dayOffset by mutableStateOf(0)
+    private var sleepRecords = 0
+    private var healthRecords = 0
+    private fun selectedDate() = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_MONTH, -dayOffset) }
     private lateinit var ble: BleConnection
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
@@ -41,13 +45,13 @@ class MainActivity : ComponentActivity() {
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
-            0x95 -> if (decoded.isNotEmpty()) sleep = decoded
-            0x96 -> if (decoded.isNotEmpty()) health = decoded
+            0x95 -> if (decoded == "Fin de historial de sueño") sleep = if (sleepRecords == 0) "Sin registros recibidos" else "$sleepRecords paquetes recibidos; pendientes de decodificar" else { sleepRecords++; sleep = "$sleepRecords paquetes recibidos" }
+            0x96 -> if (decoded == "Fin de historial de salud") health = if (healthRecords == 0) "Sin registros recibidos" else "$healthRecords paquetes recibidos; pendientes de decodificar" else { healthRecords++; health = "$healthRecords paquetes recibidos" }
             0xe1 -> if (decoded.isNotEmpty()) live = decoded
         }
     }
     private fun history(kind: Int) {
-        val now = java.util.Calendar.getInstance()
+        val now = selectedDate()
         runCatching { ble.history(kind, now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH) + 1, now.get(java.util.Calendar.DAY_OF_MONTH)) }
             .onFailure { append("Error de consulta") }
     }
@@ -85,7 +89,7 @@ class MainActivity : ComponentActivity() {
                                 Text("Interpretación experimental; unidades sin verificar", style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                        Button(onClick = {
+                        Button(enabled = !connected, onClick = {
                             if (permissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) connect()
                             else request.launch(permissions())
                         }) { Text("Buscar y conectar") }
@@ -101,9 +105,15 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         Text("Consultas de historial (experimentales)")
-                        OutlinedButton(enabled = connected, onClick = { history(0) }) { Text("Consultar actividad de hoy") }
-                        OutlinedButton(enabled = connected, onClick = { sleep = "Consultando"; history(1) }) { Text("Consultar sueño de hoy") }
-                        OutlinedButton(enabled = connected, onClick = { health = "Consultando"; history(2) }) { Text("Consultar mediciones de hoy") }
+                        val date = selectedDate()
+                        Text("Fecha: %04d-%02d-%02d".format(date.get(java.util.Calendar.YEAR), date.get(java.util.Calendar.MONTH)+1, date.get(java.util.Calendar.DAY_OF_MONTH)))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(enabled = dayOffset < 30, onClick = { dayOffset++; activity = "Sin consultar"; sleep = "Sin consultar"; health = "Sin consultar" }) { Text("Anterior") }
+                            OutlinedButton(enabled = dayOffset > 0, onClick = { dayOffset--; activity = "Sin consultar"; sleep = "Sin consultar"; health = "Sin consultar" }) { Text("Siguiente") }
+                        }
+                        OutlinedButton(enabled = connected, onClick = { history(0) }) { Text("Consultar actividad") }
+                        OutlinedButton(enabled = connected, onClick = { sleepRecords = 0; sleep = "Consultando"; history(1) }) { Text("Consultar sueño") }
+                        OutlinedButton(enabled = connected, onClick = { healthRecords = 0; health = "Consultando"; history(2) }) { Text("Consultar mediciones") }
                         OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
                         if (diagnostics) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }

@@ -40,6 +40,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     private fun arm() { handler.removeCallbacks(timeout); handler.postDelayed(timeout, 15000) }
     private fun stopScan() { scanner?.stopScan(scanCallback); scanner = null }
     fun start() {
+        if (scanner != null || gatt != null) { report("Conexión o búsqueda ya activa"); return }
         stop()
         if (adapter?.isEnabled != true) { report("Activa Bluetooth"); return }
         scanner = adapter.bluetoothLeScanner
