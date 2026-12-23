@@ -8,7 +8,8 @@ pub fn describe(p: &[u8]) -> String {
         Some(0x81) if p.len() >= 2 => format!("Acuse de hora: estado {}",p[1]),
         Some(0xd1) if p.len() >= 2 && p[1] <= 1 => format!("Búsqueda: {}",if p[1]==1 {"activada"} else {"desactivada"}),
         Some(0xb1) if p.len() >= 2 && p[1] <= 1 => format!("Pasos en vivo: {}",if p[1]==1 {"activados"} else {"desactivados"}),
-        Some(0x83) => format!("Capacidades: {} bytes; mapa de campos pendiente",p.len()),
+        Some(0x83) if p.len() >= 10 => capabilities(p),
+        Some(0x02) if p.len() >= 15 && p[1] == 3 => alarm_summary(p),
         Some(0x02) if p.len() >= 2 => format!("Configuración recibida: subtipo {:02X}; {} bytes",p[1],p.len()),
         Some(0x94) if p.len() >= 2 && p[1] <= 100 => format!("Batería: {}%", p[1]),
         Some(0x9f) if p.len() >= 14 => {
@@ -128,4 +129,52 @@ fn acknowledgements() {
     assert_eq!(describe(&[0xd1,1]),"Búsqueda: activada");
     assert_eq!(describe(&[0xb1,0]),"Pasos en vivo: desactivados");
     assert!(describe(&[0xd1]).is_empty());
+}
+
+fn capabilities(p: &[u8]) -> String {
+    let mut names = Vec::new();
+    for (byte, mask, name) in [(4,1,"Pulso"),(4,2,"SpO2"),(4,4,"Presión estimada"),(4,8,"ECG"),(4,16,"Glucosa"),(9,1,"Pasos"),(9,2,"Sueño"),(9,4,"Temperatura"),(9,8,"Multideporte"),(9,16,"Esferas"),(9,32,"Contactos"),(9,64,"GPS")] {
+        if p[byte] & mask != 0 { names.push(name); }
+    }
+    if p[6]==1 { names.push("Clima"); }
+    if p[8]==1 { names.push("Notificaciones"); }
+    if p.get(10).is_some_and(|v| v&1!=0) { names.push("Música"); }
+    if p.get(17).is_some_and(|v| v&8!=0) { names.push("Llamadas"); }
+    format!("Capacidades anunciadas: {}; alarmas: {}",names.join(", "),p[7])
+}
+fn alarm_summary(p:&[u8])->String {
+    let count=usize::from(p[14]).min(5);
+    let slots=[2,6,10,15,19];
+    let mut out=Vec::new();
+    for (i,&s) in slots.iter().take(count).enumerate() {
+        if p.len()<s+4 { break; }
+        out.push(format!("{}: {:02}:{:02}, control={}, repetición={}",i+1,p[s+1],p[s+2],p[s],p[s+3]));
+    }
+    format!("Alarmas recibidas: {}",out.join("; "))
+}
+// Only source-backed formats, with strict ranges. No raw arbitrary command API.
+pub fn settings(kind:i32,v:&[i32])->Option<Vec<u8>> {
+    match kind {
+        0 if v.len()==7 && (1..=300).contains(&v[0]) && (1..=120).contains(&v[1]) && (50..=250).contains(&v[2]) && (1..=200).contains(&v[3]) && (0..=1).contains(&v[4]) && (1..=100000).contains(&v[5]) && v[6]==1 => {
+            let mut p=vec![2,1];p.extend((v[0] as u16).to_be_bytes());p.extend([v[1] as u8,v[2] as u8,v[3] as u8,v[4] as u8]);p.extend((v[5] as u32).to_be_bytes());Some(p)
+        }
+        1 if !v.is_empty() && v.len()%4==0 && v.len()<=20 => {
+            let count=v.len()/4; let mut p=vec![0; if count==5 {23} else {19}];p[0]=2;p[1]=3;p[14]=count as u8;
+            for (i,x) in v.chunks_exact(4).enumerate() {
+                if !(0..=1).contains(&x[0]) || !(0..=23).contains(&x[1]) || !(0..=59).contains(&x[2]) || !(0..=127).contains(&x[3]) { return None; }
+                let s=[2,6,10,15,19][i];for j in 0..4 {p[s+j]=x[j] as u8;}
+            } Some(p)
+        }
+        2 if v.len()==6 && (0..=1).contains(&v[0]) && (0..=23).contains(&v[1]) && (0..=59).contains(&v[2]) && (0..=23).contains(&v[3]) && (0..=59).contains(&v[4]) && (1..=255).contains(&v[5]) => Some(vec![0xb0,0,v[0] as u8,v[1] as u8,v[2] as u8,v[3] as u8,v[4] as u8,v[5] as u8]),
+        _=>None
+    }
+}
+#[cfg(test)]
+#[test]
+fn capability_and_settings_formats() {
+    let p=[0x83,0,6,0x82,7,1,1,5,1,0xbb,0xb8,1,3,0x15,0,0,0x68,8,0,0,0,0xc0,0,0xed,1,0x80];
+    let s=capabilities(&p);assert!(s.contains("Pulso") && s.contains("alarmas: 5") && !s.contains("ECG") && !s.contains("Música"));
+    let a=settings(1,&[1,7,30,0,0,8,0,0,0,9,0,0,0,10,0,0,0,11,0,0]).unwrap();assert_eq!(a.len(),23);assert_eq!(a[14],5);assert_eq!(a[20],11);
+    assert!(settings(1,&[1,24,0,0]).is_none());
+    assert_eq!(settings(2,&[1,7,0,22,0,60]),Some(vec![0xb0,0,1,7,0,22,0,60]));
 }

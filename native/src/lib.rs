@@ -43,3 +43,14 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_controlPacket(env: JNIEnv
     let p=protocol::control(kind,enabled!=0,epoch,offset,format,lang).unwrap_or_default();
     env.byte_array_from_slice(&p).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_settingsPacket(env: JNIEnv, _obj: JObject, kind:jint, values:jni::objects::JIntArray)->jni::sys::jbyteArray {
+    let p=(|| {
+        let n=env.get_array_length(&values).ok()? as usize;
+        if n>20 {return None;}
+        let mut v=vec![0;n];env.get_int_array_region(&values,0,&mut v).ok()?;
+        protocol::settings(kind,&v)
+    })().unwrap_or_default();
+    env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

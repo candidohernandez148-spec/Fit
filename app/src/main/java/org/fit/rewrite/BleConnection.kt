@@ -96,6 +96,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun query(kind: Int) = send(runCatching { NativeCore.queryPacket(kind) }.getOrNull())
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
+    fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     private fun send(packet: ByteArray?) {
         val g = gatt
         if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null) {
@@ -121,7 +122,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         }
         if (accepted) {
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
-            expectedReply = opcode or 0x80
+            expectedReply = if (opcode == 0xb0) 0xb0 else opcode or 0x80
             handler.postDelayed(replyTimeout, 15000)
             report("TX consulta: " + NativeCore.packetHex(packet)); arm()
         }

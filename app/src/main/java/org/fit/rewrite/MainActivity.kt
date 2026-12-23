@@ -23,6 +23,7 @@ object NativeCore {
     external fun queryPacket(kind: Int): ByteArray
     external fun describePacket(packet: ByteArray): String
     external fun controlPacket(kind: Int, enabled: Boolean, epoch: Long, offset: Int, format: Int, lang: Int): ByteArray
+    external fun settingsPacket(kind: Int, values: IntArray): ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -34,6 +35,8 @@ class MainActivity : ComponentActivity() {
     private var sleep by mutableStateOf("Sin consultar")
     private var health by mutableStateOf("Sin consultar")
     private var live by mutableStateOf("Sin medición disponible")
+    private var capabilities by mutableStateOf("Consulta las capacidades del reloj")
+    private var alarmState by mutableStateOf("Sin configuración recibida")
     private var deviceReply by mutableStateOf("Sin respuesta de configuración")
     private var section by mutableStateOf(0)
     private var confirmClock by mutableStateOf(false)
@@ -53,7 +56,9 @@ class MainActivity : ComponentActivity() {
             saved = store.recent()
         }
         when (packet.firstOrNull()?.toInt()?.and(255)) {
-            0x81, 0x83, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
+            0x83 -> if (decoded.isNotEmpty()) capabilities = decoded
+            0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
+            0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
@@ -80,7 +85,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         store = LocalRecords(this)
         saved = store.recent()
-        ble = BleConnection(this, ::append, { connected = it; if (!it) { battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
+        ble = BleConnection(this, ::append, { connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
@@ -118,6 +123,9 @@ class MainActivity : ComponentActivity() {
                         if (section == 2) {
                             Text("Controles experimentales")
                             Text(deviceReply)
+                            Text(capabilities)
+                            Text(alarmState)
+                            WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
                             OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }
                             OutlinedButton(enabled = connected, onClick = { confirmClock = true }) { Text("Sincronizar fecha y hora") }
                             OutlinedButton(enabled = connected, onClick = { ble.control(1, true) }) { Text("Buscar reloj") }
