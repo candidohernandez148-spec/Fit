@@ -5,6 +5,7 @@ pub fn query(kind: i32) -> Option<&'static [u8]> {
 }
 pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
+        Some(0x83) => "Respuesta de capacidades recibida; revisar diagnóstico".into(),
         Some(0x94) if p.len() >= 2 && p[1] <= 100 => format!("Batería: {}%", p[1]),
         Some(0x9f) if p.len() >= 14 => {
             let v = format!("Versión: {}.{}", p[12], p[13]);
@@ -18,6 +19,18 @@ pub fn describe(p: &[u8]) -> String {
         }
         Some(0x95) if p.len() >= 15 && p[1..3] == [255,255] => "Fin de historial de sueño".into(),
         Some(0x96) if p.len() >= 19 && p[1..3] == [255,255] => "Fin de historial de salud".into(),
+        Some(0x95) if p.len() >= 15 => {
+            [3usize,9].iter().filter_map(|&i| {
+                let t = u32::from_be_bytes(p[i..i+4].try_into().ok()?);
+                (t > 0 && p[i+4] > 0).then(|| format!("Sueño: epoch={t}; duración(raw)={}; tipo={}",p[i+4],p[i+5]))
+            }).collect::<Vec<_>>().join("\n")
+        }
+        Some(0x96) if p.len() >= 19 => {
+            [3usize,11].iter().filter_map(|&i| {
+                let t = u32::from_be_bytes(p[i..i+4].try_into().ok()?);
+                (t > 0 && p[i+4..i+8].iter().any(|&v| v != 0)).then(|| format!("Salud: epoch={t}; pulso={}; presión estimada={}/{}; SpO2={}",p[i+4],p[i+5],p[i+6],p[i+7]))
+            }).collect::<Vec<_>>().join("\n")
+        }
         Some(0xe1) if p.len() >= 8 => {
             let mut fields = Vec::new();
             if p[1] != 0 { fields.push(format!("Pulso del reloj: {} BPM",p[1])); }
@@ -75,4 +88,31 @@ fn daily_and_end_markers() {
     assert_eq!(describe(&[0xe1,72,0,0,0,0,0,0]),"Pulso del reloj: 72 BPM");
     assert_eq!(describe(&[0xe1,0,0,0,0,0,0,0]),"Sin medición disponible");
     assert!(describe(&[0xe1,72]).is_empty());
+}
+
+pub fn control(kind:i32, enabled:bool, epoch:i64, offset:i32, format:i32, lang:i32) -> Option<Vec<u8>> {
+    match kind {
+        0 => Some(vec![3,0]),
+        1 => Some(vec![0x51, enabled as u8]),
+        2 => Some(vec![0x31, enabled as u8]),
+        3 if (0..=i64::from(u32::MAX)).contains(&epoch) && (-50400..=50400).contains(&offset) && (1..=2).contains(&format) && [0,2].contains(&lang) => {
+            let mut p=vec![1]; p.extend((epoch as u32).to_be_bytes()); p.extend(offset.to_be_bytes()); p.extend([format as u8,lang as u8,0]); Some(p)
+        }
+        _=>None
+    }
+}
+#[cfg(test)]
+#[test]
+fn control_formats() {
+    assert_eq!(control(0,false,0,0,1,2),Some(vec![3,0]));
+    assert_eq!(control(1,true,0,0,1,2),Some(vec![0x51,1]));
+    assert_eq!(control(2,false,0,0,1,2),Some(vec![0x31,0]));
+    assert_eq!(control(3,true,1,-18000,1,2),Some(vec![1,0,0,0,1,255,255,185,176,1,2,0]));
+    assert!(control(3,true,-1,0,1,2).is_none());
+}
+#[cfg(test)]
+#[test]
+fn history_records() {
+    assert!(describe(&[0x95,0,1,0,0,0,1,5,2,0,0,0,2,6,3]).contains("duración(raw)=5"));
+    assert!(describe(&[0x96,0,1,0,0,0,1,70,110,75,98,0,0,0,2,71,0,0,99]).contains("pulso=71"));
 }

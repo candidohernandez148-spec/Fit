@@ -22,6 +22,7 @@ object NativeCore {
     external fun packetHex(packet: ByteArray): String
     external fun queryPacket(kind: Int): ByteArray
     external fun describePacket(packet: ByteArray): String
+    external fun controlPacket(kind: Int, enabled: Boolean, epoch: Long, offset: Int, format: Int, lang: Int): ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -33,6 +34,10 @@ class MainActivity : ComponentActivity() {
     private var sleep by mutableStateOf("Sin consultar")
     private var health by mutableStateOf("Sin consultar")
     private var live by mutableStateOf("Sin medición disponible")
+    private var section by mutableStateOf(0)
+    private var confirmClock by mutableStateOf(false)
+    private var saved by mutableStateOf(emptyList<String>())
+    private lateinit var store: LocalRecords
     private var diagnostics by mutableStateOf(false)
     private var dayOffset by mutableStateOf(0)
     private var sleepRecords = 0
@@ -41,11 +46,16 @@ class MainActivity : ComponentActivity() {
     private lateinit var ble: BleConnection
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
+        val code = packet.firstOrNull()?.toInt()?.and(255)
+        if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
+            store.add(code ?: 0, decoded)
+            saved = store.recent()
+        }
         when (packet.firstOrNull()?.toInt()?.and(255)) {
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
-            0x95 -> if (decoded == "Fin de historial de sueño") sleep = if (sleepRecords == 0) "Sin registros recibidos" else "$sleepRecords paquetes recibidos; pendientes de decodificar" else { sleepRecords++; sleep = "$sleepRecords paquetes recibidos" }
+            0x95 -> if (decoded == "Fin de historial de sueño") sleep = if (sleepRecords == 0) "Sin registros recibidos" else "$sleepRecords paquetes recibidos; consultar registros locales" else { sleepRecords++; sleep = "$sleepRecords paquetes recibidos" }
             0x96 -> if (decoded == "Fin de historial de salud") health = if (healthRecords == 0) "Sin registros recibidos" else "$healthRecords paquetes recibidos; pendientes de decodificar" else { healthRecords++; health = "$healthRecords paquetes recibidos" }
             0xe1 -> if (decoded.isNotEmpty()) live = decoded
         }
@@ -66,6 +76,8 @@ class MainActivity : ComponentActivity() {
     private fun connect() { runCatching { ble.start() }.onFailure { append("Error: ${it.javaClass.simpleName}") } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        store = LocalRecords(this)
+        saved = store.recent()
         ble = BleConnection(this, ::append, { connected = it; if (!it) { battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
@@ -74,7 +86,9 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Fit · WAT-101", style = MaterialTheme.typography.headlineLarge)
+                        TabRow(selectedTabIndex = section) { listOf("Inicio", "Salud", "Reloj", "Ajustes").forEachIndexed { i, label -> Tab(selected = section == i, onClick = { section = i }, text = { Text(label) }) } }
                         Text(if (ready) "Rust disponible" else "Rust no disponible; registro Kotlin")
+                        if (section == 0 || section == 2) {
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(if (connected) "WAT-101 · Conectado" else "WAT-101 · Sin conexión", style = MaterialTheme.typography.titleLarge)
@@ -89,6 +103,8 @@ class MainActivity : ComponentActivity() {
                                 Text("Interpretación experimental; unidades sin verificar", style = MaterialTheme.typography.bodySmall)
                             }
                         }
+                        }
+                        if (section == 0 || section == 2) {
                         Button(enabled = !connected, onClick = {
                             if (permissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) connect()
                             else request.launch(permissions())
@@ -114,16 +130,28 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(enabled = connected, onClick = { history(0) }) { Text("Consultar actividad") }
                         OutlinedButton(enabled = connected, onClick = { sleepRecords = 0; sleep = "Consultando"; history(1) }) { Text("Consultar sueño") }
                         OutlinedButton(enabled = connected, onClick = { healthRecords = 0; health = "Consultando"; history(2) }) { Text("Consultar mediciones") }
+                        }
+                        if (section == 1) {
+                            Text("Registros locales recientes", style = MaterialTheme.typography.titleLarge)
+                            if (saved.isEmpty()) Text("Sin registros guardados")
+                            saved.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                        if (section == 3) {
+                        Text("Datos almacenados únicamente en este teléfono")
+                        var clearConfirm by remember { mutableStateOf(false) }
+                        OutlinedButton(onClick = { clearConfirm = true }) { Text("Eliminar registros locales") }
+                        if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); saved = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
                         OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
                         if (diagnostics) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }
                         OutlinedButton(onClick = { log = "" }) { Text("Limpiar registro") }
                         Text(log)
                         }
+                        }
                     }
                 }
             }
         }
     }
-    override fun onDestroy() { if (::ble.isInitialized) runCatching { ble.stop() }; super.onDestroy() }
+    override fun onDestroy() { if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
 }

@@ -37,3 +37,9 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_historyPacket(env: JNIEnv
     let packet = protocol::history(kind, year, month, day);
     env.byte_array_from_slice(packet.as_ref().map(|p| &p[..]).unwrap_or(&[])).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_controlPacket(env: JNIEnv, _obj: JObject, kind: jint, enabled: jni::sys::jboolean, epoch: jni::sys::jlong, offset: jint, format: jint, lang: jint) -> jni::sys::jbyteArray {
+    let p=protocol::control(kind,enabled!=0,epoch,offset,format,lang).unwrap_or_default();
+    env.byte_array_from_slice(&p).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

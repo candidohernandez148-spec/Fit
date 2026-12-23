@@ -1,0 +1,18 @@
+package org.fit.rewrite
+import android.content.Context
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+class LocalRecords(context: Context): SQLiteOpenHelper(context,"fit-local.db",null,1) {
+    override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE records (id INTEGER PRIMARY KEY, received INTEGER NOT NULL, kind INTEGER NOT NULL, value TEXT NOT NULL)") }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    fun add(kind: Int, value: String) {
+        val db = writableDatabase
+        db.insert("records",null,ContentValues().apply { put("received",System.currentTimeMillis()); put("kind",kind); put("value",value) })
+        db.execSQL("DELETE FROM records WHERE id NOT IN (SELECT id FROM records ORDER BY id DESC LIMIT 10000)")
+    }
+    fun recent(): List<String> = readableDatabase.rawQuery("SELECT received,value FROM records ORDER BY id DESC LIMIT 50",null).use { c ->
+        buildList { while(c.moveToNext()) add(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.getLong(0)))+" · "+c.getString(1)) }
+    }
+    fun clear() { writableDatabase.delete("records",null,null) }
+}

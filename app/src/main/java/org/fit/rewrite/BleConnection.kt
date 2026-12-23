@@ -89,6 +89,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     fun query(kind: Int) = send(runCatching { NativeCore.queryPacket(kind) }.getOrNull())
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
+    fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     private fun send(packet: ByteArray?) {
         val g = gatt
         if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending) {
