@@ -26,6 +26,7 @@ object NativeCore {
     external fun settingsPacket(kind: Int, values: IntArray): ByteArray
     external fun extraPacket(kind: Int, values: IntArray, message: String): ByteArray
     external fun messageFrames(kind:Int, message:String):ByteArray
+    external fun contactFrames(contacts:String):ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -67,7 +68,7 @@ class MainActivity : ComponentActivity() {
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
             0x95 -> if (decoded == "Fin de historial de sueño") sleep = if (sleepRecords == 0) "Sin registros recibidos" else "$sleepRecords paquetes recibidos; consultar registros locales" else { sleepRecords++; sleep = "$sleepRecords paquetes recibidos" }
-            0x96 -> if (decoded == "Fin de historial de salud") health = if (healthRecords == 0) "Sin registros recibidos" else "$healthRecords paquetes recibidos; pendientes de decodificar" else { healthRecords++; health = "$healthRecords paquetes recibidos" }
+            0x96 -> if (decoded == "Fin de historial de salud") health = if (healthRecords == 0) "Sin registros recibidos" else "$healthRecords paquetes recibidos; consultar registros locales" else { healthRecords++; health = "$healthRecords paquetes recibidos" }
             0xe1 -> if (decoded.isNotEmpty()) live = decoded
         }
     }
@@ -131,6 +132,7 @@ class MainActivity : ComponentActivity() {
                             Text(deviceReply)
                             Text(capabilities)
                             Text(alarmState)
+                            ContactSettings(connected) { text -> ble.sendContacts(text) }
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
                             ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
                             OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }

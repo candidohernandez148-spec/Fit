@@ -8,6 +8,11 @@ class LocalRecords(context: Context): SQLiteOpenHelper(context,"fit-local.db",nu
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
     fun add(kind: Int, value: String) {
         val db = writableDatabase
+        if(kind in listOf(0x93,0x95,0x96)) {
+            // Avoid storing identical historical payloads more than once.
+            val exists=db.rawQuery("SELECT 1 FROM records WHERE kind=? AND value=? LIMIT 1",arrayOf(kind.toString(),value)).use {it.moveToFirst()}
+            if(exists) return
+        }
         db.insert("records",null,ContentValues().apply { put("received",System.currentTimeMillis()); put("kind",kind); put("value",value) })
         db.execSQL("DELETE FROM records WHERE id NOT IN (SELECT id FROM records ORDER BY id DESC LIMIT 10000)")
     }

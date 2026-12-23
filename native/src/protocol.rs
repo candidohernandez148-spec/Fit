@@ -26,6 +26,12 @@ pub fn describe(p: &[u8]) -> String {
             let distance = u32::from_be_bytes([p[11],p[12],p[13],p[14]]);
             format!("Total diario {:04}-{:02}-{:02}: {steps} pasos; calorías (raw): {calories}; distancia (raw): {distance}",2000+u16::from(p[1]),p[2],p[3])
         }
+        Some(0x93) if p.len() >= 15 && p[4] <= 23 && history(0,2000+i32::from(p[1]),i32::from(p[2]),i32::from(p[3])).is_some() => {
+            let steps=u32::from_be_bytes([p[5],p[6],p[7],p[8]]);
+            let calories=u16::from_be_bytes([p[9],p[10]]);
+            let distance=u32::from_be_bytes([p[11],p[12],p[13],p[14]]);
+            format!("Actividad {:04}-{:02}-{:02} {:02}:00: {steps} pasos; calorías (raw): {calories}; distancia (raw): {distance}",2000+u16::from(p[1]),p[2],p[3],p[4])
+        }
         Some(0x95) if p.len() >= 15 && p[1..3] == [255,255] => "Fin de historial de sueño".into(),
         Some(0x96) if p.len() >= 19 && p[1..3] == [255,255] => "Fin de historial de salud".into(),
         Some(0x95) if p.len() >= 15 => {
@@ -235,4 +241,38 @@ fn message_fragmentation() {
     let joined=p.iter().flat_map(|v|v[3..].iter().copied()).collect::<Vec<_>>();
     assert_eq!(joined,"áéíóúabcdefghijk".as_bytes());
     assert!(message_frames(256,"hello").is_none());
+}
+
+pub fn contact_frames(text:&str)->Option<Vec<Vec<u8>>> {
+    let contacts:Vec<_>=text.lines().collect();
+    if contacts.is_empty() || contacts.len()>10 {return None;}
+    let mut frames=Vec::new();
+    let finish=|p:&mut Vec<u8>| {p[19]=p[..19].iter().fold(0u8,|a,&b|a.wrapping_add(b));};
+    for (i,line) in contacts.iter().enumerate() {
+        let (name,number)=line.split_once('|')?;
+        let name:Vec<u16>=name.trim().encode_utf16().collect();
+        let number=number.trim();
+        if name.is_empty() || name.len()>6 || number.is_empty() || number.len()>14 || !number.bytes().all(|b|b.is_ascii_digit()) {return None;}
+        let id=((i+1) as u16).to_be_bytes();
+        let mut p=vec![0;20];p[..5].copy_from_slice(&[0x9a,1,id[0],id[1],name.len() as u8]);
+        p[5..17].fill(255);
+        for (j,c) in name.iter().enumerate(){p[5+j*2..7+j*2].copy_from_slice(&c.to_be_bytes());}
+        finish(&mut p);frames.push(p);
+        let mut p=vec![0;20];p[..5].copy_from_slice(&[0x9a,2,id[0],id[1],number.len() as u8]);
+        for (j,c) in number.bytes().enumerate(){p[5+j]=c-b'0';}
+        finish(&mut p);frames.push(p);
+    }
+    for kind in [1,2] {let mut p=vec![0;20];p[..4].copy_from_slice(&[0x9a,kind,255,255]);finish(&mut p);frames.push(p);}
+    Some(frames)
+}
+#[cfg(test)]
+#[test]
+fn contacts_and_hourly() {
+    let p=contact_frames("Ana|12345").unwrap();
+    assert_eq!(p.len(),4);assert_eq!(&p[0][..11],&[0x9a,1,0,1,3,0,65,0,110,0,97]);
+    assert_eq!(&p[1][5..10],&[1,2,3,4,5]);
+    for x in &p {assert_eq!(x[19],x[..19].iter().fold(0u8,|a,&b|a.wrapping_add(b)));}
+    assert!(contact_frames("Ana|+123").is_none());
+    assert!(contact_frames("abcdefg|123").is_none());
+    assert!(describe(&[0x93,26,12,23,10,0,0,0,20,0,1,0,0,0,5]).contains("10:00: 20 pasos"));
 }

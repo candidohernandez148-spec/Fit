@@ -103,8 +103,12 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     fun extra(kind: Int, values: IntArray, message: String = "") = send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())
     fun sendMessage(kind:Int, text:String):Boolean {
+        return enqueueFrames(runCatching { NativeCore.messageFrames(kind,text) }.getOrNull())
+    }
+    fun sendContacts(text:String):Boolean = enqueueFrames(runCatching { NativeCore.contactFrames(text) }.getOrNull())
+    private fun enqueueFrames(packed:ByteArray?):Boolean {
         if (!dataReady || queryPending || expectedReply != null || batchActive || pending != null || queue.isNotEmpty()) return false
-        val packed=runCatching { NativeCore.messageFrames(kind,text) }.getOrNull() ?: return false
+        if(packed==null) return false
         if(packed.isEmpty()) return false
         val frames=ArrayDeque<ByteArray>()
         var i=0
@@ -118,7 +122,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     private fun pumpFrames() {
         if(!batchActive) return
         val p=outgoing.pollFirst()
-        if(p==null) { batchActive=false;report("Envío de aviso finalizado localmente; recepción no confirmada");return }
+        if(p==null) { batchActive=false;report("Transmisión de paquetes finalizada localmente; recepción no confirmada");return }
         send(p,true)
         if(!queryPending) { outgoing.clear();batchActive=false;report("Envío interrumpido") }
     }
@@ -148,12 +152,12 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (accepted) {
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
-                0x52, 0x55, 0x73, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
+                0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
                 0xe4 -> 0xe4
                 else -> opcode or 0x80
             }
             if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
-            report(if (opcode == 0x73) "TX aviso: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
+            report(if (opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
         else { queryPending = false; report("Consulta rechazada") }
     }
@@ -221,7 +225,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 val hex = runCatching { NativeCore.packetHex(copy) }.getOrElse {
                     copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
                 }
-                report("RX ${c.uuid}: $hex")
+                report(if(copy.firstOrNull()?.toInt()?.and(255) == 0x9a) "RX contactos: contenido omitido" else "RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
                     if (code != null && code == expectedReply) {
