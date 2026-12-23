@@ -241,7 +241,9 @@ fn extra_packets() {
     assert_eq!(extra(0,&[2,1],""),Some(vec![0x60,2,1]));
     assert!(extra(0,&[3,1],"").is_none());
     assert_eq!(extra(1,&[0],""),Some(vec![0x52,0]));
-    assert_eq!(extra(2,&[1,23,25],""),Some(vec![5,1,23,25]));
+    assert_eq!(extra(2,&[1,0,25],""),Some(vec![5,1,0,25]));
+    assert_eq!(extra(2,&[1,1,5],""),Some(vec![5,1,1,5]));
+    assert!(extra(2,&[1,23,25],"").is_none());
     assert_eq!(extra(3,&[0],""),Some(vec![0x55,2,0,0]));
     assert_eq!(extra(4,&[1,0],""),Some(vec![0x11,1,0,0,0]));
     assert_eq!(extra(5,&[1],""),Some(vec![0x70,1]));
