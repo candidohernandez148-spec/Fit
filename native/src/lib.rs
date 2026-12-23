@@ -96,3 +96,14 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_dialFrames(env:JNIEnv,_ob
     let p=env.convert_byte_array(data).ok().and_then(|v|protocol::dial_frames(&v)).unwrap_or_default();
     env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_weatherJl(env:JNIEnv,_obj:JObject,values:jni::objects::JIntArray)->jni::sys::jbyteArray {
+    let p=(||{let n=env.get_array_length(&values).ok()?;if n!=16{return None;}let mut v=[0;16];env.get_int_array_region(&values,0,&mut v).ok()?;protocol::weather_jl(&v)})().unwrap_or_default();
+    env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_rgb565(env:JNIEnv,_obj:JObject,values:jni::objects::JIntArray)->jni::sys::jbyteArray {
+    let p=(||{let n=env.get_array_length(&values).ok()? as usize;if n==0||n>262144{return None;}let mut v=vec![0;n];env.get_int_array_region(&values,0,&mut v).ok()?;Some(protocol::rgb565(&v))})().unwrap_or_default();
+    env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

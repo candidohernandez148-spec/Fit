@@ -1,7 +1,7 @@
 //! Direct FreeFit protocol: battery and version verified on WAT-101 hardware.
 //! Activity decoding remains experimental; only apply to FC21.
 pub fn query(kind: i32) -> Option<&'static [u8]> {
-    match kind { 0 => Some(&[0x14]), 1 => Some(&[0x1f]), 2 => Some(&[0x98,0x55]), 3 => Some(&[0x9b]), _ => None }
+    match kind { 0 => Some(&[0x14]), 1 => Some(&[0x1f]), 2 => Some(&[0x98,0x55]), 3 => Some(&[0x9b]), 4 => Some(&[0xe4,0x53,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]), _ => None }
 }
 pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
@@ -19,7 +19,7 @@ pub fn describe(p: &[u8]) -> String {
         Some(0x9b) if p.len()>=19 && p[1..3]==[254,1] => {
             let duration=u32::from_be_bytes([p[4],p[5],p[6],p[7]]);
             let steps=u32::from_be_bytes([p[11],p[12],p[13],p[14]]);
-            format!("Deporte en vivo: tipo {}; duración {duration} s; pulso {}; {steps} pasos",p[3],p[8])
+            format!("Deporte en vivo: tipo {}; duración {duration} s; pulso {}; {steps} pasos; calorías(raw) {}; distancia(raw) {}",p[3],p[8],u16::from_be_bytes([p[9],p[10]]),u32::from_be_bytes([p[15],p[16],p[17],p[18]]))
         }
         Some(0x9b) if p.len()>=18 && p[1]!=254 && p[1]!=225 && p[1]!=255 && p[3]==1 => {
             let t=u32::from_be_bytes([p[4],p[5],p[6],p[7]]);
@@ -27,7 +27,14 @@ pub fn describe(p: &[u8]) -> String {
             let calories=u16::from_be_bytes([p[16],p[17]]);
             format!("Sesión deportiva: epoch={t}; grupo {}; tipo {}; duración {duration} s; pulso medio {}; calorías (raw) {calories}",p[2],p[8],p[13])
         }
+        Some(0xe4) if p.len()>=17 && p[1]==0x53 => format!("Esfera avanzada: {} × {} px; paquete {}; tipo {}",u16::from_be_bytes([p[13],p[14]]),u16::from_be_bytes([p[15],p[16]]),u16::from_be_bytes([p[11],p[12]]),p[10]),
+        Some(0xe4) if p.len()>=7 && p[1]==0x56 && [0,4].contains(&p[3]) => format!("Esferas {}: {}",if p[4]==0 {"protegidas"} else {"eliminables"},if p[6]==0 {String::new()} else {String::from_utf8_lossy(&p[7..]).into_owned()}),
         Some(0xe4) => format!("Respuesta de esfera: {} bytes",p.len()),
+        Some(0x9b) if p.len()>=7 && p[1..3]==[254,2] => format!("Deporte en vivo: ritmo(raw) {}; dato adicional {}",u16::from_be_bytes([p[3],p[4]]),u16::from_be_bytes([p[5],p[6]])),
+        Some(0x9b) if p.len()>=5 && p[1]==0xe1 => format!("Pulso deportivo: grupo {}; bloque {}; muestras {}",p[2],u16::from_be_bytes([p[3],p[4]]),p[5..].iter().filter(|&&v|v!=0 && v!=255).map(|v|v.to_string()).collect::<Vec<_>>().join(",")),
+        Some(0x9b) if p.len()>=16 && p[1]!=254 && p[1]!=255 && p[3]==2 => format!("Detalle deportivo: grupo {}; distancia(raw) {}; ritmo(raw) {}; GPS {}; pasos {}; intervalo pulso {}",p[2],u32::from_be_bytes([p[4],p[5],p[6],p[7]]),u16::from_be_bytes([p[8],p[9]]),p[10]==1,u32::from_be_bytes([p[11],p[12],p[13],p[14]]),p[15]),
+        Some(0xf0) if p.len()>=2 => format!("Antipérdida: {}",p[1]==1),
+        Some(0x53) if p.len()>=2 => format!("Buscar teléfono: {}",p[1]==1),
         Some(0x81) if p.len() >= 2 => format!("Acuse de hora: estado {}",p[1]),
         Some(0xd1) if p.len() >= 2 && p[1] <= 1 => format!("Búsqueda: {}",if p[1]==1 {"activada"} else {"desactivada"}),
         Some(0xb1) if p.len() >= 2 && p[1] <= 1 => format!("Pasos en vivo: {}",if p[1]==1 {"activados"} else {"desactivados"}),
@@ -70,6 +77,7 @@ pub fn describe(p: &[u8]) -> String {
             if p[1] != 0 { fields.push(format!("Pulso del reloj: {} BPM",p[1])); }
             if p[2] != 0 && p[3] != 0 { fields.push(format!("Presión estimada por reloj: {}/{}",p[2],p[3])); }
             if (1..=100).contains(&p[4]) { fields.push(format!("SpO2 del reloj: {}%",p[4])); }
+            for (i,label) in [(5,"Pulso medio"),(6,"Pulso máximo"),(7,"Pulso mínimo")] { if p[i]!=0 {fields.push(format!("{label}: {} BPM",p[i]));} }
             if fields.is_empty() { "Sin medición disponible".into() } else { fields.join("; ") }
         }
         Some(0xb2 | 0xb3) if p.len() >= 12 && p[1] == 1 => {
@@ -88,7 +96,7 @@ mod tests {
         assert_eq!(describe(&[0x94, 0x07]), "Batería: 7%");
         assert_eq!(describe(&[0x9f, 0x30, 0x35, 0x2d, 0x32, 0x39, 0x2d, 0x31, 0x39, 0x2d, 0x32, 0x38, 0x01, 0x0a]), "Versión: 1.10");
     }
-    #[test] fn commands() { assert_eq!(query(0), Some(&[0x14][..])); assert_eq!(query(1), Some(&[0x1f][..])); assert_eq!(query(4), None); }
+    #[test] fn commands() { assert_eq!(query(0), Some(&[0x14][..])); assert_eq!(query(1), Some(&[0x1f][..])); assert_eq!(query(5), None); }
     #[test] fn battery() { assert_eq!(describe(&[0x94,75]), "Batería: 75%"); assert!(describe(&[0x94]).is_empty()); assert!(describe(&[0x94,255]).is_empty()); }
     #[test] fn version() { let mut p = [0;15]; p[0]=0x9f; p[12]=1; p[13]=10; assert_eq!(describe(&p[..14]), "Versión: 1.10"); assert!(describe(&p[..13]).is_empty()); }
     #[test] fn activity() { assert_eq!(describe(&[0xb3,1,0,0,0,10,0,2,0,0,0,8]), "Pasos: 10; calorías (raw): 2; distancia (raw): 8"); assert!(describe(&[0xb2,1]).is_empty()); }
@@ -169,7 +177,8 @@ fn capabilities(p: &[u8]) -> String {
     if p[8]==1 { names.push("Notificaciones"); }
     if p.get(10).is_some_and(|v| v&1!=0) { names.push("Música"); }
     if p.get(17).is_some_and(|v| v&8!=0) { names.push("Llamadas"); }
-    format!("Capacidades anunciadas: {}; alarmas: {}",names.join(", "),p[7])
+    if p.get(17).is_some_and(|v| v&2!=0) {names.push("Agua");}
+    format!("Capacidades anunciadas: {}; alarmas: {}; modo dispositivo {}; modo esfera {}",names.join(", "),p[7],p[2],p.get(12).copied().unwrap_or(0))
 }
 fn alarm_summary(p:&[u8])->String {
     let count=usize::from(p[14]).min(5);
@@ -194,6 +203,7 @@ pub fn settings(kind:i32,v:&[i32])->Option<Vec<u8>> {
                 let s=[2,6,10,15,19][i];for j in 0..4 {p[s+j]=x[j] as u8;}
             } Some(p)
         }
+        3 if v.len()==20 && v.iter().all(|&n| (0..=255).contains(&n)) => {let mut p=vec![2,2];p.extend(v.iter().map(|&n|n as u8));Some(p)}
         2 if v.len()==6 && (0..=1).contains(&v[0]) && (0..=23).contains(&v[1]) && (0..=59).contains(&v[2]) && (0..=23).contains(&v[3]) && (0..=59).contains(&v[4]) && (1..=255).contains(&v[5]) => Some(vec![0xb0,0,v[0] as u8,v[1] as u8,v[2] as u8,v[3] as u8,v[4] as u8,v[5] as u8]),
         _=>None
     }
@@ -213,7 +223,7 @@ pub fn extra(kind:i32,v:&[i32],text:&str)->Option<Vec<u8>> {
     match kind {
         0 if v.len()==2 && (0..=2).contains(&v[0]) && bit(v[1]) => Some(vec![0x60,v[0] as u8,v[1] as u8]),
         1 if v.len()==1 && bit(v[0]) => Some(vec![0x52,v[0] as u8]),
-        2 if v.len()==3 && v.iter().all(|x| (0..=255).contains(x)) => Some(vec![5,v[0] as u8,v[1] as u8,v[2] as u8]),
+        2 if v.len()==3 && (0..=13).contains(&v[0]) && bit(v[1]) && (0..=127).contains(&v[2]) => Some(vec![5,v[0] as u8,v[1] as u8,v[2] as u8]),
         3 if v.len()==1 && bit(v[0]) => Some(vec![0x55,if v[0]==1 {1} else {2},0,0]),
         4 if v.len()==2 && bit(v[0]) && bit(v[1]) => Some(vec![0x11,v[0] as u8,v[1] as u8,0,0]),
         5 if v.len()==1 && bit(v[0]) => Some(vec![0x70,v[0] as u8]),
@@ -349,4 +359,27 @@ fn dial_and_gps(){
     assert!(dial_frames(&[]).is_none());
     let mut g=[0u8;18];g[0]=0xdd;g[5]=1;g[10..14].copy_from_slice(&12000000u32.to_be_bytes());g[14..18].copy_from_slice(&(0x80000000u32|54000000).to_be_bytes());
     assert_eq!(describe(&g),"GPS: 20.000000,-90.000000");
+}
+
+pub fn weather_jl(v:&[i32])->Option<Vec<u8>> {
+    // 16 00? Original decimal 16 = 0x10. Four days; byte 3 is signed current C.
+    if v.len()!=16 {return None;}
+    for i in [0usize,4,7,10] {if !(0..=13).contains(&v[i]) {return None;}}
+    for i in [1usize,2,3,5,6,8,9,11,12] {if !(-100..=100).contains(&v[i]) {return None;}}
+    if !(0..=4).contains(&v[13]) || !(0..=9).contains(&v[14]) || !(0..=100).contains(&v[15]) {return None;}
+    let mut p=vec![0x10,0];p.extend(v.iter().map(|&x|x as u8));p.extend([0,0]);Some(p)
+}
+pub fn rgb565(pixels:&[i32])->Vec<u8> {
+    let mut out=Vec::with_capacity(pixels.len()*2);
+    for &p in pixels { let p=p as u32;let r=((p>>16)&255)>>3;let g=((p>>8)&255)>>2;let b=(p&255)>>3;out.extend(((r<<11|g<<5|b) as u16).to_be_bytes()); }
+    out
+}
+#[cfg(test)]
+#[test]
+fn audited_formats() {
+    assert_eq!(query(4).unwrap().len(),20);
+    assert_eq!(&query(4).unwrap()[..4],&[0xe4,0x53,1,0]);
+    let p=weather_jl(&[1,-2,8,-3,2,7,1,6,9,2,0,4,-1,3,4,80]).unwrap();assert_eq!(p.len(),20);assert_eq!(&p[..6],&[16,0,1,254,8,253]);assert_eq!(&p[15..18],&[3,4,80]);
+    assert_eq!(rgb565(&[0xff0000,0x00ff00,0x0000ff]),vec![0xf8,0,0x07,0xe0,0,0x1f]);
+    assert_eq!(settings(3,&[0;20]).unwrap().len(),22);
 }

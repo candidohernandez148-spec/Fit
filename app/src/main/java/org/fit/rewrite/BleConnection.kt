@@ -19,6 +19,10 @@ class BleConnection(private val context: Context, private val report: (String) -
     private var pending: BluetoothGattCharacteristic? = null
     private var subscribed = 0
     private var dataReady = false
+    var deviceMode:Int? = null; private set
+    var dialMode:Int? = null; private set
+    var displayWidth:Int = 0; private set
+    var displayHeight:Int = 0; private set
     private val outgoing = ArrayDeque<ByteArray>()
     private var batchActive = false
     private var dial: ByteArray? = null
@@ -65,6 +69,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         handler.removeCallbacks(replyTimeout)
         handler.removeCallbacks(dialTimeout); dial=null;dialAck=null
         handler.removeCallbacks(nextFrame); outgoing.clear(); batchActive = false
+        deviceMode=null;dialMode=null;displayWidth=0;displayHeight=0
         expectedReply = null; lastHistory = null; lastHistoryAt = 0L
         onReady(false)
         handler.removeCallbacks(timeout)
@@ -108,11 +113,17 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     fun extra(kind: Int, values: IntArray, message: String = "") = send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())
+    fun weather(values:IntArray):Boolean {
+        if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null) return false
+        val p=runCatching { if(deviceMode==6) NativeCore.weatherJl(values) else if(deviceMode==0) NativeCore.extraPacket(2,intArrayOf(values[0],if(values[1]<=0)1 else 0,kotlin.math.abs(values[1])),"") else byteArrayOf() }.getOrNull() ?: return false
+        if(p.isEmpty())return false;send(p);return queryPending
+    }
     fun sendDial(data:ByteArray):Boolean {
+        if(dialMode!=0 || deviceMode!=0) {report("Esfera: variante avanzada requiere otro transporte");return false}
         if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null || pending!=null || queue.isNotEmpty() || mtu<151) return false
         val p=runCatching { NativeCore.dialFrames(data) }.getOrNull() ?: return false
         if(p.isEmpty() || p.size%148!=0) return false
-        dial=p;dialIndex=0;dialRetries=0;dialAck=null;sendDialBlock();return true
+        dial=p;dialIndex=0;dialRetries=0;dialAck=null;sendDialBlock();return queryPending
     }
     private fun finishDial(message:String) {
         handler.removeCallbacks(dialTimeout);dial=null;dialAck=null;report(message)
@@ -184,7 +195,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (accepted) {
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
-                0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
+                0x02, 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
                 0x98 -> if (dial != null) null else opcode
                 0x9b, 0xe4 -> opcode
                 else -> opcode or 0x80
@@ -259,9 +270,12 @@ class BleConnection(private val context: Context, private val report: (String) -
                 val hex = runCatching { NativeCore.packetHex(copy) }.getOrElse {
                     copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
                 }
-                report(if(copy.firstOrNull()?.toInt()?.and(255) == 0x9a) "RX contactos: contenido omitido" else "RX ${c.uuid}: $hex")
+                report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
+                    if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0}
+                    if(code==0x98 && copy.size>=9 && copy[1].toInt()==0x55){displayWidth=((copy[3].toInt() and 255) shl 8)+(copy[4].toInt() and 255);displayHeight=((copy[5].toInt() and 255) shl 8)+(copy[6].toInt() and 255)}
+                    if(code==0xe4 && copy.size>=17 && copy[1].toInt()==0x53){displayWidth=((copy[13].toInt() and 255) shl 8)+(copy[14].toInt() and 255);displayHeight=((copy[15].toInt() and 255) shl 8)+(copy[16].toInt() and 255)}
                     if (code==0x98 && dial!=null && copy.size>=2) {
                         val sub=copy[1].toInt() and 255
                         if(sub==0x53 && dialIndex==(dial!!.size/148)-1) dialAck=2
@@ -272,15 +286,16 @@ class BleConnection(private val context: Context, private val report: (String) -
                         val terminal = when(code) {
                             0x9b -> copy.size >= 4 && copy.sliceArray(1..3).all { it.toInt() == -1 }
                             0x98 -> copy.size >= 9 && copy[1].toInt() == 0x55
+                            0xe4 -> copy.size>=4 && copy[1].toInt() in listOf(0x53,0x56)
                             0x93 -> copy.size >= 15 && (copy[4].toInt() and 255) == 255
-                            0x95, 0x96 -> copy.size >= 3 && (copy[1].toInt() and 255) == 255 && (copy[2].toInt() and 255) == 255
+                            0x95, 0x96 -> copy.size >= (if(code==0x95) 15 else 19) && (copy[1].toInt() and 255) == 255 && (copy[2].toInt() and 255) == 255
                             else -> true
                         }
                         handler.removeCallbacks(replyTimeout)
                         if (terminal) expectedReply = null else handler.postDelayed(replyTimeout, 15000)
                     }
                     onPacket(copy)
-                    runCatching { NativeCore.describePacket(copy) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { report("Interpretación candidata: $it") }
+                    runCatching { if(code==0xdd) "Puntos GPS recibidos (privados)" else NativeCore.describePacket(copy) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { report("Interpretación candidata: $it") }
                 }
             }
         }

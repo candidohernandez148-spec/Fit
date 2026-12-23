@@ -28,6 +28,8 @@ object NativeCore {
     external fun messageFrames(kind:Int, message:String):ByteArray
     external fun contactFrames(contacts:String):ByteArray
     external fun dialFrames(data:ByteArray):ByteArray
+    external fun weatherJl(values:IntArray):ByteArray
+    external fun rgb565(values:IntArray):ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -44,6 +46,11 @@ class MainActivity : ComponentActivity() {
     private var deviceReply by mutableStateOf("Sin respuesta de configuración")
     private var allowMedia by mutableStateOf(false)
     private var allowCamera by mutableStateOf(false)
+    private var displayMode by mutableStateOf<Int?>(null)
+    private var weatherStatus by mutableStateOf("Desactivado")
+    private val imagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null) {dialFile=runCatching{DialImage.convert(this,uri,ble.displayWidth,ble.displayHeight)}.getOrNull();dialConfirm=dialFile?.isNotEmpty()==true;if(!dialConfirm)append("No se pudo convertir la imagen")}
+    }
     private var allowCalls by mutableStateOf(false)
     private var dialFile by mutableStateOf<ByteArray?>(null)
     private var dialConfirm by mutableStateOf(false)
@@ -51,7 +58,7 @@ class MainActivity : ComponentActivity() {
     private val dialPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         dialFile = uri?.let { runCatching { contentResolver.openInputStream(it)?.use { s -> val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=s.read(buf);if(n<0)break;if(out.size()+n>524288)error("Archivo demasiado grande");out.write(buf,0,n)};out.toByteArray() } }.getOrNull() }; dialConfirm=dialFile?.isNotEmpty()==true
     }
-    private val callPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowCalls=it }
+    private val callPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowCalls=it;FitSession.allowCalls=it }
     private val callReceiver=object:android.content.BroadcastReceiver(){override fun onReceive(context:android.content.Context?,intent:android.content.Intent?){if(!allowCalls||!connected)return;when(intent?.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE)){android.telephony.TelephonyManager.EXTRA_STATE_RINGING->ble.extra(3,intArrayOf(1));android.telephony.TelephonyManager.EXTRA_STATE_IDLE,android.telephony.TelephonyManager.EXTRA_STATE_OFFHOOK->ble.extra(3,intArrayOf(0))}}}
     private var allowAlerts by mutableStateOf(false)
     private var alertPackages by mutableStateOf("com.whatsapp")
@@ -71,20 +78,20 @@ class MainActivity : ComponentActivity() {
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
         val code = packet.firstOrNull()?.toInt()?.and(255)
-        if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
-            store.add(code ?: 0, decoded)
+        if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
             saved = store.recent()
             pulseSeries = store.pulseSeries()
         }
         when (packet.firstOrNull()?.toInt()?.and(255)) {
             0xdd -> if(decoded.isNotEmpty()) gpsStatus=decoded
-            0x99 -> if(allowMedia) PhoneIntegrations.media(this,packet.getOrNull(1)?.toInt() ?: -1)
-            0xa2 -> if(allowCamera && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { allowCamera=false;PhoneIntegrations.camera(this) }
+            0x99 -> Unit
+            0xa2 -> if(packet.getOrNull(1)?.toInt()==3 && allowCamera && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { allowCamera=false;PhoneIntegrations.camera(this) }
             0x98 -> if (decoded.isNotEmpty()) dialStatus = decoded
             0x9b -> if (decoded.isNotEmpty()) sportStatus = decoded
-            0x83 -> if (decoded.isNotEmpty()) capabilities = decoded
+            0x83 -> {if(decoded.isNotEmpty()) capabilities=decoded;displayMode=ble.dialMode}
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0x85, 0xe0, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
+            0xe4 -> if(decoded.isNotEmpty()) dialStatus=decoded
+            0x85, 0x90, 0xe0, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
@@ -106,16 +113,21 @@ class MainActivity : ComponentActivity() {
         if (permissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) connect()
         else append("Permisos Bluetooth denegados")
     }
-    private fun connect() { runCatching { ble.start() }.onFailure { append("Error: ${it.javaClass.simpleName}") } }
+    private fun connect() { runCatching { FitConnectionService.start(this) }.onFailure { append("Error: ${it.javaClass.simpleName}") } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if(Build.VERSION.SDK_INT>=33) registerReceiver(callReceiver,android.content.IntentFilter(android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED),android.content.Context.RECEIVER_EXPORTED) else { @Suppress("DEPRECATION") registerReceiver(callReceiver,android.content.IntentFilter(android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED)) }
         store = LocalRecords(this)
         saved = store.recent()
         pulseSeries = store.pulseSeries()
-        ble = BleConnection(this, ::append, { connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
-        PhoneAlerts.deliver = { kind, text -> if (allowAlerts && connected) ble.sendMessage(kind,text) else false }
-        PhoneAlerts.allowed = { pkg -> allowAlerts && connected && alertPackages.split(",").map { it.trim() }.filter { it.isNotEmpty() }.contains(pkg) }
+        ble = FitSession.ensure(applicationContext)
+        FitSession.onLog=::append
+        FitSession.onPacket=::receive
+        FitSession.onReady={ connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
+        connected=FitSession.connected
+        FitSession.replay()
+        weatherStatus=FitSession.weather.status
+        allowAlerts=FitSession.allowAlerts;alertPackages=FitSession.alertPackages
+        allowMedia=FitSession.allowMedia;allowCalls=FitSession.allowCalls
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
@@ -148,7 +160,7 @@ class MainActivity : ComponentActivity() {
                         }) { Text("Buscar y conectar") }
                         OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(0) }.onFailure { append("Error de consulta") } }) { Text("Consultar batería") }
                         OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(1) }.onFailure { append("Error de consulta") } }) { Text("Consultar versión") }
-                        OutlinedButton(onClick = { runCatching { ble.stop() }; append("Desconectado") }) { Text("Desconectar") }
+                        OutlinedButton(onClick = { FitConnectionService.stop(this@MainActivity); append("Desconectando") }) { Text("Desconectar") }
                         }
                         if (section == 2) {
                             Text("Controles experimentales")
@@ -156,12 +168,17 @@ class MainActivity : ComponentActivity() {
                             Text(capabilities)
                             Text(alarmState)
                             Text("Información de pantalla: $dialStatus")
-                            OutlinedButton(enabled=connected,onClick={ble.query(2)}) { Text("Consultar resolución de esfera") }
-                            OutlinedButton(enabled=connected,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
+                            OutlinedButton(enabled=connected,onClick={ble.query(if(displayMode==0) 2 else 4)}) { Text("Consultar resolución de esfera") }
+                            OutlinedButton(enabled=connected && displayMode==0 && ble.deviceMode==0 && ble.displayWidth>0 && ble.displayHeight>0,onClick={imagePicker.launch(arrayOf("image/*"))}) {Text("Crear esfera RGB565 desde imagen")}
+                            Text("La esfera avanzada modo 3 requiere el archivo y transporte JL/ZK específicos; no se enviará con el formato 98.")
+                            OutlinedButton(enabled=connected && displayMode==0 && ble.deviceMode==0,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
                             if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{ble.sendDial(it)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
-                            Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it});Text("Permitir control multimedia")}
-                            Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Armar cámara remota (una vez)")}
-                            Row {Switch(checked=allowCalls,onCheckedChange={if(it)callPermission.launch(Manifest.permission.READ_PHONE_STATE) else allowCalls=false});Text("Avisar llamadas entrantes")}
+                            Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it;FitSession.allowMedia=it});Text("Permitir control multimedia")}
+                            Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Abrir cámara del sistema con evento")}
+                            OutlinedButton(enabled=connected,onClick={startActivity(android.content.Intent(this@MainActivity,RemoteCameraActivity::class.java))}) {Text("Cámara remota con captura")}
+                            Row {Switch(checked=allowCalls,onCheckedChange={if(it)callPermission.launch(Manifest.permission.READ_PHONE_STATE) else {allowCalls=false;FitSession.allowCalls=false}});Text("Avisar llamadas entrantes")}
+                            WeatherSettings(connected) { lat,lon -> FitSession.weather.configure(lat,lon);weatherStatus="Configuración meteorológica guardada" }
+                            Text(weatherStatus)
                             ContactSettings(connected) { text -> ble.sendContacts(text) }
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
                             ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
@@ -203,6 +220,7 @@ class MainActivity : ComponentActivity() {
                             OutlinedButton(enabled=connected,onClick={ble.query(3)}) {Text("Consultar sesiones del reloj")}
                             Text("Ruta GPS recibida")
                             Text(gpsStatus)
+                            Text("Los paquetes GPS se guardan localmente. No se combinan rutas de distintas sesiones.")
                             PulseChart(pulseSeries)
                             Text("Registros locales recientes", style = MaterialTheme.typography.titleLarge)
                             if (saved.isEmpty()) Text("Sin registros guardados")
@@ -212,9 +230,9 @@ class MainActivity : ComponentActivity() {
                         if (section == 3) {
                         Text("Datos almacenados únicamente en este teléfono")
                         Text("Avisos del teléfono (experimental)")
-                        Row { Switch(checked=allowAlerts,onCheckedChange={allowAlerts=it});Text("Reenviar avisos seleccionados durante la sesión") }
+                        Row { Switch(checked=allowAlerts,onCheckedChange={allowAlerts=it;FitSession.allowAlerts=it});Text("Reenviar avisos seleccionados con conexión activa") }
                         Text("Reenvío opcional de título y texto al reloj mientras Fit mantiene la sesión. No se guardan los avisos ni se envían a Internet.")
-                        OutlinedTextField(value=alertPackages,onValueChange={alertPackages=it},label={Text("Paquetes permitidos, separados por coma")},singleLine=true)
+                        OutlinedTextField(value=alertPackages,onValueChange={alertPackages=it;FitSession.alertPackages=it},label={Text("Paquetes permitidos, separados por coma")},singleLine=true)
                         OutlinedButton(onClick={startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}) {Text("Autorizar acceso a notificaciones en Android")}
                         Text("Solo se reenvían paquetes de la lista; si el canal está ocupado se omite el aviso. El código de tipo 1 requiere validación física.")
                         OutlinedButton(enabled=connected && allowAlerts,onClick={PhoneAlerts.deliver?.invoke(1,"Fit: aviso de prueba")}) {Text("Probar aviso")}
@@ -234,5 +252,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { runCatching { unregisterReceiver(callReceiver) }; PhoneAlerts.deliver = null; PhoneAlerts.allowed = null; if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
+    override fun onDestroy() { FitSession.onLog=null;FitSession.onReady=null;FitSession.onPacket=null; if (::store.isInitialized) store.close(); super.onDestroy() }
 }
