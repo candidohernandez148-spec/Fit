@@ -27,6 +27,7 @@ object NativeCore {
     external fun extraPacket(kind: Int, values: IntArray, message: String): ByteArray
     external fun messageFrames(kind:Int, message:String):ByteArray
     external fun contactFrames(contacts:String):ByteArray
+    external fun dialFrames(data:ByteArray):ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -41,6 +42,17 @@ class MainActivity : ComponentActivity() {
     private var capabilities by mutableStateOf("Consulta las capacidades del reloj")
     private var alarmState by mutableStateOf("Sin configuración recibida")
     private var deviceReply by mutableStateOf("Sin respuesta de configuración")
+    private var allowMedia by mutableStateOf(false)
+    private var allowCamera by mutableStateOf(false)
+    private var allowCalls by mutableStateOf(false)
+    private var dialFile by mutableStateOf<ByteArray?>(null)
+    private var dialConfirm by mutableStateOf(false)
+    private var gpsStatus by mutableStateOf("Sin ruta recibida")
+    private val dialPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        dialFile = uri?.let { runCatching { contentResolver.openInputStream(it)?.use { s -> val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=s.read(buf);if(n<0)break;if(out.size()+n>524288)error("Archivo demasiado grande");out.write(buf,0,n)};out.toByteArray() } }.getOrNull() }; dialConfirm=dialFile?.isNotEmpty()==true
+    }
+    private val callPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowCalls=it }
+    private val callReceiver=object:android.content.BroadcastReceiver(){override fun onReceive(context:android.content.Context?,intent:android.content.Intent?){if(!allowCalls||!connected)return;when(intent?.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE)){android.telephony.TelephonyManager.EXTRA_STATE_RINGING->ble.extra(3,intArrayOf(1));android.telephony.TelephonyManager.EXTRA_STATE_IDLE,android.telephony.TelephonyManager.EXTRA_STATE_OFFHOOK->ble.extra(3,intArrayOf(0))}}}
     private var allowAlerts by mutableStateOf(false)
     private var alertPackages by mutableStateOf("com.whatsapp")
     private var section by mutableStateOf(0)
@@ -65,11 +77,14 @@ class MainActivity : ComponentActivity() {
             pulseSeries = store.pulseSeries()
         }
         when (packet.firstOrNull()?.toInt()?.and(255)) {
+            0xdd -> if(decoded.isNotEmpty()) gpsStatus=decoded
+            0x99 -> if(allowMedia) PhoneIntegrations.media(this,packet.getOrNull(1)?.toInt() ?: -1)
+            0xa2 -> if(allowCamera && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { allowCamera=false;PhoneIntegrations.camera(this) }
             0x98 -> if (decoded.isNotEmpty()) dialStatus = decoded
             0x9b -> if (decoded.isNotEmpty()) sportStatus = decoded
             0x83 -> if (decoded.isNotEmpty()) capabilities = decoded
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0x85, 0xe0, 0xa2, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
+            0x85, 0xe0, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
@@ -94,6 +109,7 @@ class MainActivity : ComponentActivity() {
     private fun connect() { runCatching { ble.start() }.onFailure { append("Error: ${it.javaClass.simpleName}") } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if(Build.VERSION.SDK_INT>=33) registerReceiver(callReceiver,android.content.IntentFilter(android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED),android.content.Context.RECEIVER_EXPORTED) else { @Suppress("DEPRECATION") registerReceiver(callReceiver,android.content.IntentFilter(android.telephony.TelephonyManager.ACTION_PHONE_STATE_CHANGED)) }
         store = LocalRecords(this)
         saved = store.recent()
         pulseSeries = store.pulseSeries()
@@ -141,6 +157,11 @@ class MainActivity : ComponentActivity() {
                             Text(alarmState)
                             Text("Información de pantalla: $dialStatus")
                             OutlinedButton(enabled=connected,onClick={ble.query(2)}) { Text("Consultar resolución de esfera") }
+                            OutlinedButton(enabled=connected,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
+                            if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{ble.sendDial(it)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
+                            Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it});Text("Permitir control multimedia")}
+                            Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Armar cámara remota (una vez)")}
+                            Row {Switch(checked=allowCalls,onCheckedChange={if(it)callPermission.launch(Manifest.permission.READ_PHONE_STATE) else allowCalls=false});Text("Avisar llamadas entrantes")}
                             ContactSettings(connected) { text -> ble.sendContacts(text) }
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
                             ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
@@ -180,6 +201,8 @@ class MainActivity : ComponentActivity() {
                             Text("Deportes",style=MaterialTheme.typography.titleLarge)
                             Text(sportStatus)
                             OutlinedButton(enabled=connected,onClick={ble.query(3)}) {Text("Consultar sesiones del reloj")}
+                            Text("Ruta GPS recibida")
+                            Text(gpsStatus)
                             PulseChart(pulseSeries)
                             Text("Registros locales recientes", style = MaterialTheme.typography.titleLarge)
                             if (saved.isEmpty()) Text("Sin registros guardados")
@@ -211,5 +234,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { PhoneAlerts.deliver = null; PhoneAlerts.allowed = null; if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
+    override fun onDestroy() { runCatching { unregisterReceiver(callReceiver) }; PhoneAlerts.deliver = null; PhoneAlerts.allowed = null; if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
 }

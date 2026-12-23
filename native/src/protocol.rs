@@ -5,6 +5,8 @@ pub fn query(kind: i32) -> Option<&'static [u8]> {
 }
 pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
+        Some(0x99) if p.len()>=2 && p[1]<=6 => format!("Control multimedia: {}",p[1]),
+        Some(0xdd) if p.len()>=18 && p[5]>0 => gps_points(p),
         Some(0x85) if p.len()==2 => format!("Acuse clima: estado {}",p[1]),
         Some(0xe0) if p.len()>=3 => format!("Estado medición: tipo {}, valor {}",p[1],p[2]),
         Some(0xa2) if p.len()>=2 => "Evento de cámara recibido".into(),
@@ -303,4 +305,48 @@ fn sport_and_dial_queries() {
     assert_eq!(describe(&[0x9b,255,255,255]),"Fin de historial deportivo");
     assert!(describe(&[0x9b,0,1,1,0,0,0,1,2,0,0,0,60,80,70,90,0,3]).contains("duración 60 s"));
     assert!(describe(&[0x98,0x55]).is_empty());
+}
+
+fn gps_points(p:&[u8])->String {
+    fn signed(v:u32,sign:u32,scale:f64)->f64 {
+        let n=f64::from(v & (sign-1))/scale;
+        if v&sign!=0 {-n} else {n}
+    }
+    let mut lat=signed(u32::from_be_bytes(p[10..14].try_into().unwrap()),0x80000000,600000.0);
+    let mut lon=signed(u32::from_be_bytes(p[14..18].try_into().unwrap()),0x80000000,600000.0);
+    let mut pts=Vec::new();
+    if lat.abs()<=90.0 && lon.abs()<=180.0 {pts.push(format!("{lat:.6},{lon:.6}"));}
+    for c in p[18..].chunks_exact(5).take(usize::from(p[5]).saturating_sub(1)) {
+        lat+=signed(u32::from(u16::from_be_bytes([c[1],c[2]])),0x8000,1000000.0);
+        lon+=signed(u32::from(u16::from_be_bytes([c[3],c[4]])),0x8000,1000000.0);
+        if lat.abs()<=90.0 && lon.abs()<=180.0 {pts.push(format!("{lat:.6},{lon:.6}"));}
+    }
+    if pts.is_empty() {String::new()} else {format!("GPS: {}",pts.join("; "))}
+}
+// Reconstruct the malformed decompiler loop as fixed 148-byte frames.
+// Accept only caller-selected, already device-compatible dial binary.
+pub fn dial_frames(data:&[u8])->Option<Vec<u8>> {
+    if data.is_empty() || data.len()>524288 {return None;}
+    let count=(data.len()+139)/140;
+    let mut out=Vec::with_capacity(count*148);
+    for (i,c) in data.chunks(140).enumerate() {
+        let mut p=[0u8;148];
+        p[..4].copy_from_slice(&[0x98,if i+1==count {0x53} else {0x52},0,148]);
+        p[4..4+c.len()].copy_from_slice(c);
+        p[144..146].copy_from_slice(&(count as u16).to_be_bytes());
+        let sum=p[..146].iter().fold(0u8,|s,&v|s.wrapping_add(v));
+        p[146]=if sum&128!=0 {255} else {0};p[147]=sum;
+        out.extend_from_slice(&p);
+    }
+    Some(out)
+}
+#[cfg(test)]
+#[test]
+fn dial_and_gps(){
+    let p=dial_frames(&[1;141]).unwrap();assert_eq!(p.len(),296);
+    assert_eq!(&p[..4],&[0x98,0x52,0,148]);assert_eq!(&p[148..152],&[0x98,0x53,0,148]);
+    assert_eq!(&p[144..146],&[0,2]);
+    assert!(dial_frames(&[]).is_none());
+    let mut g=[0u8;18];g[0]=0xdd;g[5]=1;g[10..14].copy_from_slice(&12000000u32.to_be_bytes());g[14..18].copy_from_slice(&(0x80000000u32|54000000).to_be_bytes());
+    assert_eq!(describe(&g),"GPS: 20.000000,-90.000000");
 }

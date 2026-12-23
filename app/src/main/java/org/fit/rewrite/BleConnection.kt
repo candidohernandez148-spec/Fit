@@ -21,6 +21,11 @@ class BleConnection(private val context: Context, private val report: (String) -
     private var dataReady = false
     private val outgoing = ArrayDeque<ByteArray>()
     private var batchActive = false
+    private var dial: ByteArray? = null
+    private var dialIndex = 0
+    private var dialRetries = 0
+    private var dialAck: Int? = null
+    private val dialTimeout = Runnable { finishDial("Sin acuse de esfera; transferencia detenida") }
     private val nextFrame = Runnable { pumpFrames() }
     private var queryPending = false
     private var expectedReply: Int? = null
@@ -58,6 +63,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     fun stop() {
         handler.removeCallbacks(replyTimeout)
+        handler.removeCallbacks(dialTimeout); dial=null;dialAck=null
         handler.removeCallbacks(nextFrame); outgoing.clear(); batchActive = false
         expectedReply = null; lastHistory = null; lastHistoryAt = 0L
         onReady(false)
@@ -102,12 +108,38 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     fun extra(kind: Int, values: IntArray, message: String = "") = send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())
+    fun sendDial(data:ByteArray):Boolean {
+        if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null || pending!=null || queue.isNotEmpty() || mtu<151) return false
+        val p=runCatching { NativeCore.dialFrames(data) }.getOrNull() ?: return false
+        if(p.isEmpty() || p.size%148!=0) return false
+        dial=p;dialIndex=0;dialRetries=0;dialAck=null;sendDialBlock();return true
+    }
+    private fun finishDial(message:String) {
+        handler.removeCallbacks(dialTimeout);dial=null;dialAck=null;report(message)
+    }
+    private fun sendDialBlock() {
+        val data=dial ?: return
+        if(dialIndex>=data.size/148) {finishDial("Transferencia sin confirmación final");return}
+        dialAck=null
+        send(data.copyOfRange(dialIndex*148,(dialIndex+1)*148),true)
+        if(!queryPending) finishDial("Escritura de esfera rechazada")
+    }
+    private fun advanceDial() {
+        if(queryPending || dial==null) return
+        val ack=dialAck ?: return
+        dialAck=null;handler.removeCallbacks(dialTimeout)
+        when(ack) {
+            2 -> finishDial("Confirmación final de esfera recibida")
+            1 -> {dialIndex++;dialRetries=0;sendDialBlock()}
+            0 -> {if(++dialRetries>2) finishDial("Esfera: límite de reintentos") else sendDialBlock()}
+        }
+    }
     fun sendMessage(kind:Int, text:String):Boolean {
         return enqueueFrames(runCatching { NativeCore.messageFrames(kind,text) }.getOrNull())
     }
     fun sendContacts(text:String):Boolean = enqueueFrames(runCatching { NativeCore.contactFrames(text) }.getOrNull())
     private fun enqueueFrames(packed:ByteArray?):Boolean {
-        if (!dataReady || queryPending || expectedReply != null || batchActive || pending != null || queue.isNotEmpty()) return false
+        if (!dataReady || queryPending || expectedReply != null || batchActive || dial != null || pending != null || queue.isNotEmpty()) return false
         if(packed==null) return false
         if(packed.isEmpty()) return false
         val frames=ArrayDeque<ByteArray>()
@@ -128,7 +160,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     private fun send(packet: ByteArray?, fromBatch:Boolean=false) {
         val g = gatt
-        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null || (batchActive && !fromBatch)) {
+        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null || ((batchActive || dial != null) && !fromBatch)) {
             report("Canal de datos no listo u operación en curso"); return
         }
         if (packet == null || packet.isEmpty() || packet.size > mtu - 3) { report("Comando no disponible"); return }
@@ -153,11 +185,12 @@ class BleConnection(private val context: Context, private val report: (String) -
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
                 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
-                0x98, 0x9b, 0xe4 -> opcode
+                0x98 -> if (dial != null) null else opcode
+                0x9b, 0xe4 -> opcode
                 else -> opcode or 0x80
             }
             if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
-            report(if (opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
+            report(if (opcode == 0x98 && dial != null) "TX esfera: bloque ${dialIndex+1}" else if (opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
         else { queryPending = false; report("Consulta rechazada") }
     }
@@ -169,6 +202,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 handler.removeCallbacks(timeout)
                 if (status != BluetoothGatt.GATT_SUCCESS) { expectedReply = null; handler.removeCallbacks(replyTimeout) }
                 report("Escritura local: $status; no confirma respuesta del reloj")
+                if(dial!=null) { if(status!=BluetoothGatt.GATT_SUCCESS) finishDial("Error de escritura de esfera") else {handler.postDelayed(dialTimeout,15000);advanceDial()} }
                 if(batchActive) { if(status==BluetoothGatt.GATT_SUCCESS) handler.postDelayed(nextFrame,100) else {outgoing.clear();batchActive=false} }
             }
         }
@@ -228,6 +262,12 @@ class BleConnection(private val context: Context, private val report: (String) -
                 report(if(copy.firstOrNull()?.toInt()?.and(255) == 0x9a) "RX contactos: contenido omitido" else "RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
+                    if (code==0x98 && dial!=null && copy.size>=2) {
+                        val sub=copy[1].toInt() and 255
+                        if(sub==0x53 && dialIndex==(dial!!.size/148)-1) dialAck=2
+                        else if(sub==0x52 && copy.size>=3 && copy[2].toInt() in 0..1) dialAck=copy[2].toInt()
+                        advanceDial()
+                    }
                     if (code != null && code == expectedReply) {
                         val terminal = when(code) {
                             0x9b -> copy.size >= 4 && copy.sliceArray(1..3).all { it.toInt() == -1 }

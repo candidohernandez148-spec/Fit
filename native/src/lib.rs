@@ -90,3 +90,9 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_contactFrames(mut env:JNI
     })().unwrap_or_default();
     env.byte_array_from_slice(&data).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_dialFrames(env:JNIEnv,_obj:JObject,data:JByteArray)->jni::sys::jbyteArray {
+    let p=env.convert_byte_array(data).ok().and_then(|v|protocol::dial_frames(&v)).unwrap_or_default();
+    env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
