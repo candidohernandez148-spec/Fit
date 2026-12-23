@@ -18,6 +18,8 @@ class BleConnection(private val context: Context, private val report: (String) -
     private val queue = ArrayDeque<BluetoothGattCharacteristic>()
     private var pending: BluetoothGattCharacteristic? = null
     private var subscribed = 0
+    private var dataReady = false
+    private var queryPending = false
     private var mtu = 23
     private val timeout = Runnable { report("Tiempo de espera agotado"); stop() }
     private val scanCallback = object : ScanCallback() {
@@ -53,7 +55,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         gatt = null
         old?.disconnect()
         old?.close()
-        queue.clear(); pending = null; subscribed = 0; mtu = 23
+        queue.clear(); pending = null; subscribed = 0; mtu = 23; dataReady = false; queryPending = false
     }
     private fun next(g: BluetoothGatt) {
         if (gatt !== g) return
@@ -82,7 +84,38 @@ class BleConnection(private val context: Context, private val report: (String) -
             pending = null; report("Escritura CCCD rechazada: ${c.uuid}"); next(g)
         }
     }
+    fun query(kind: Int) {
+        val g = gatt
+        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending) {
+            report("Canal de datos no listo u operación en curso"); return
+        }
+        val packet = runCatching { NativeCore.queryPacket(kind) }.getOrNull()
+        if (packet == null || packet.size != 1) { report("Comando no disponible"); return }
+        val c = g.getService(Wat101Profile.data.service)?.getCharacteristic(Wat101Profile.data.write)
+        if (c == null) { report("FC20 no disponible"); return }
+        queryPending = true
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(c, packet, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            @Suppress("DEPRECATION")
+            c.value = packet
+            @Suppress("DEPRECATION")
+            g.writeCharacteristic(c)
+        }
+        if (accepted) { report("TX consulta: " + NativeCore.packetHex(packet)); arm() }
+        else { queryPending = false; report("Consulta rechazada") }
+    }
     private val callback = object : BluetoothGattCallback() {
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            handler.post {
+                if (gatt !== g || !queryPending || c.uuid != Wat101Profile.data.write) return@post
+                queryPending = false
+                handler.removeCallbacks(timeout)
+                report("Escritura local: $status; no confirma respuesta del reloj")
+            }
+        }
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
                 if (gatt !== g) return@post
@@ -121,7 +154,10 @@ class BleConnection(private val context: Context, private val report: (String) -
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
             handler.post {
                 if (gatt !== g || pending !== d.characteristic || d.uuid != Wat101Profile.cccd) return@post
-                if (status == BluetoothGatt.GATT_SUCCESS) subscribed++
+                if (status == BluetoothGatt.GATT_SUCCESS) {
+                    subscribed++
+                    if (d.characteristic.uuid == Wat101Profile.data.notify) dataReady = true
+                }
                 report("CCCD ${d.characteristic.uuid}: $status")
                 pending = null; next(g)
             }
@@ -134,6 +170,9 @@ class BleConnection(private val context: Context, private val report: (String) -
                     copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
                 }
                 report("RX ${c.uuid}: $hex")
+                if (c.uuid == Wat101Profile.data.notify) {
+                    runCatching { NativeCore.describePacket(copy) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { report("Interpretación candidata: $it") }
+                }
             }
         }
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {

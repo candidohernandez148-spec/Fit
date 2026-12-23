@@ -20,6 +20,8 @@ object NativeCore {
     init { System.loadLibrary("fit_core") }
     external fun heartRate(packet: ByteArray): Int
     external fun packetHex(packet: ByteArray): String
+    external fun queryPacket(kind: Int): ByteArray
+    external fun describePacket(packet: ByteArray): String
 }
 class MainActivity : ComponentActivity() {
     private var log by mutableStateOf("Diagnóstico local WAT-101")
@@ -44,11 +46,13 @@ class MainActivity : ComponentActivity() {
                     Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Fit · WAT-101", style = MaterialTheme.typography.headlineLarge)
                         Text(if (ready) "Rust disponible" else "Rust no disponible; registro Kotlin")
-                        Text("Diagnóstico BLE. No envía comandos propietarios.")
+                        Text("Diagnóstico BLE. Consultas experimentales de solo lectura; protocolo pendiente de validar.")
                         Button(onClick = {
                             if (permissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) connect()
                             else request.launch(permissions())
                         }) { Text("Buscar y conectar") }
+                        OutlinedButton(onClick = { runCatching { ble.query(0) }.onFailure { append("Error de consulta") } }) { Text("Consultar batería") }
+                        OutlinedButton(onClick = { runCatching { ble.query(1) }.onFailure { append("Error de consulta") } }) { Text("Consultar versión") }
                         OutlinedButton(onClick = { runCatching { ble.stop() }; append("Desconectado") }) { Text("Desconectar") }
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }
                         OutlinedButton(onClick = { log = "" }) { Text("Limpiar registro") }

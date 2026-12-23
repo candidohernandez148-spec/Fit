@@ -21,3 +21,13 @@ mod tests {
     #[test] fn hex() { assert_eq!(packet_hex(&[0,127,255]), "00 7F FF"); assert_eq!(packet_hex(&[]), ""); }
     #[test] fn heart() { assert_eq!(heart_rate(&[0,72]), Some(72)); assert_eq!(heart_rate(&[1,44,1]), Some(300)); assert_eq!(heart_rate(&[1,44]), None); }
 }
+
+mod protocol;
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_queryPacket(env: JNIEnv, _obj: JObject, kind: jint) -> jni::sys::jbyteArray {
+    env.byte_array_from_slice(protocol::query(kind).unwrap_or(&[])).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_describePacket(env: JNIEnv, _obj: JObject, packet: JByteArray) -> jstring {
+    env.convert_byte_array(packet).ok().and_then(|b| env.new_string(protocol::describe(&b)).ok()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
