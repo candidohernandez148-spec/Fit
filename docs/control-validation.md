@@ -1,0 +1,2 @@
+# Control validation on WAT-101
+Observed 03 00 -> 83 (26 bytes), plus configuration 02 subtypes 02/04/03 and B3. 01 -> 81 00; 51 01/00 -> D1 01/00; 31 01/00 -> B1 01/00. Physical effects and capability bit mapping remain unverified. No personal health measurements stored in this document. Requests now await response or timeout and identical history requests have a five second cooldown. History end markers release the pending request; asynchronous measurements do not. Manual retries only.

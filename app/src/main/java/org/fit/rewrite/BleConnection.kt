@@ -20,6 +20,10 @@ class BleConnection(private val context: Context, private val report: (String) -
     private var subscribed = 0
     private var dataReady = false
     private var queryPending = false
+    private var expectedReply: Int? = null
+    private var lastHistory: ByteArray? = null
+    private var lastHistoryAt = 0L
+    private val replyTimeout = Runnable { expectedReply = null; report("Sin respuesta final del reloj; puedes reintentar") }
     private var mtu = 23
     private val timeout = Runnable { report("Tiempo de espera agotado"); stop() }
     private val scanCallback = object : ScanCallback() {
@@ -50,6 +54,8 @@ class BleConnection(private val context: Context, private val report: (String) -
         arm()
     }
     fun stop() {
+        handler.removeCallbacks(replyTimeout)
+        expectedReply = null; lastHistory = null; lastHistoryAt = 0L
         onReady(false)
         handler.removeCallbacks(timeout)
         stopScan()
@@ -92,10 +98,14 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     private fun send(packet: ByteArray?) {
         val g = gatt
-        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending) {
+        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null) {
             report("Canal de datos no listo u operación en curso"); return
         }
         if (packet == null || packet.isEmpty() || packet.size > mtu - 3) { report("Comando no disponible"); return }
+        val opcode = packet[0].toInt() and 255
+        val isHistory = opcode in listOf(0x13, 0x15, 0x16)
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (isHistory && lastHistory?.contentEquals(packet) == true && now - lastHistoryAt < 5000) { report("Consulta repetida; espera cinco segundos"); return }
         val c = g.getService(Wat101Profile.data.service)?.getCharacteristic(Wat101Profile.data.write)
         if (c == null) { report("FC20 no disponible"); return }
         queryPending = true
@@ -109,7 +119,12 @@ class BleConnection(private val context: Context, private val report: (String) -
             @Suppress("DEPRECATION")
             g.writeCharacteristic(c)
         }
-        if (accepted) { report("TX consulta: " + NativeCore.packetHex(packet)); arm() }
+        if (accepted) {
+            if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
+            expectedReply = opcode or 0x80
+            handler.postDelayed(replyTimeout, 15000)
+            report("TX consulta: " + NativeCore.packetHex(packet)); arm()
+        }
         else { queryPending = false; report("Consulta rechazada") }
     }
     private val callback = object : BluetoothGattCallback() {
@@ -118,6 +133,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 if (gatt !== g || !queryPending || c.uuid != Wat101Profile.data.write) return@post
                 queryPending = false
                 handler.removeCallbacks(timeout)
+                if (status != BluetoothGatt.GATT_SUCCESS) { expectedReply = null; handler.removeCallbacks(replyTimeout) }
                 report("Escritura local: $status; no confirma respuesta del reloj")
             }
         }
@@ -176,6 +192,16 @@ class BleConnection(private val context: Context, private val report: (String) -
                 }
                 report("RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
+                    val code = copy.firstOrNull()?.toInt()?.and(255)
+                    if (code != null && code == expectedReply) {
+                        val terminal = when(code) {
+                            0x93 -> copy.size >= 15 && (copy[4].toInt() and 255) == 255
+                            0x95, 0x96 -> copy.size >= 3 && (copy[1].toInt() and 255) == 255 && (copy[2].toInt() and 255) == 255
+                            else -> true
+                        }
+                        handler.removeCallbacks(replyTimeout)
+                        if (terminal) expectedReply = null else handler.postDelayed(replyTimeout, 15000)
+                    }
                     onPacket(copy)
                     runCatching { NativeCore.describePacket(copy) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { report("Interpretación candidata: $it") }
                 }

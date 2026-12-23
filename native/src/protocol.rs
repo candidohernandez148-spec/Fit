@@ -5,7 +5,11 @@ pub fn query(kind: i32) -> Option<&'static [u8]> {
 }
 pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
-        Some(0x83) => "Respuesta de capacidades recibida; revisar diagnóstico".into(),
+        Some(0x81) if p.len() >= 2 => format!("Acuse de hora: estado {}",p[1]),
+        Some(0xd1) if p.len() >= 2 && p[1] <= 1 => format!("Búsqueda: {}",if p[1]==1 {"activada"} else {"desactivada"}),
+        Some(0xb1) if p.len() >= 2 && p[1] <= 1 => format!("Pasos en vivo: {}",if p[1]==1 {"activados"} else {"desactivados"}),
+        Some(0x83) => format!("Capacidades: {} bytes; mapa de campos pendiente",p.len()),
+        Some(0x02) if p.len() >= 2 => format!("Configuración recibida: subtipo {:02X}; {} bytes",p[1],p.len()),
         Some(0x94) if p.len() >= 2 && p[1] <= 100 => format!("Batería: {}%", p[1]),
         Some(0x9f) if p.len() >= 14 => {
             let v = format!("Versión: {}.{}", p[12], p[13]);
@@ -115,4 +119,13 @@ fn control_formats() {
 fn history_records() {
     assert!(describe(&[0x95,0,1,0,0,0,1,5,2,0,0,0,2,6,3]).contains("duración(raw)=5"));
     assert!(describe(&[0x96,0,1,0,0,0,1,70,110,75,98,0,0,0,2,71,0,0,99]).contains("pulso=71"));
+}
+
+#[cfg(test)]
+#[test]
+fn acknowledgements() {
+    assert_eq!(describe(&[0x81,0]),"Acuse de hora: estado 0");
+    assert_eq!(describe(&[0xd1,1]),"Búsqueda: activada");
+    assert_eq!(describe(&[0xb1,0]),"Pasos en vivo: desactivados");
+    assert!(describe(&[0xd1]).is_empty());
 }
