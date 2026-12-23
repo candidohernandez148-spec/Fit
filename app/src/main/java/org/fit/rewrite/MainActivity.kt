@@ -45,6 +45,9 @@ class MainActivity : ComponentActivity() {
     private var alertPackages by mutableStateOf("com.whatsapp")
     private var section by mutableStateOf(0)
     private var confirmClock by mutableStateOf(false)
+    private var sportStatus by mutableStateOf("Sin consultar")
+    private var dialStatus by mutableStateOf("Sin consultar")
+    private var pulseSeries by mutableStateOf(emptyList<Int>())
     private var saved by mutableStateOf(emptyList<String>())
     private lateinit var store: LocalRecords
     private var diagnostics by mutableStateOf(false)
@@ -56,11 +59,14 @@ class MainActivity : ComponentActivity() {
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
         val code = packet.firstOrNull()?.toInt()?.and(255)
-        if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
+        if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
             store.add(code ?: 0, decoded)
             saved = store.recent()
+            pulseSeries = store.pulseSeries()
         }
         when (packet.firstOrNull()?.toInt()?.and(255)) {
+            0x98 -> if (decoded.isNotEmpty()) dialStatus = decoded
+            0x9b -> if (decoded.isNotEmpty()) sportStatus = decoded
             0x83 -> if (decoded.isNotEmpty()) capabilities = decoded
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
             0x85, 0xe0, 0xa2, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
@@ -90,6 +96,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         store = LocalRecords(this)
         saved = store.recent()
+        pulseSeries = store.pulseSeries()
         ble = BleConnection(this, ::append, { connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
         PhoneAlerts.deliver = { kind, text -> if (allowAlerts && connected) ble.sendMessage(kind,text) else false }
         PhoneAlerts.allowed = { pkg -> allowAlerts && connected && alertPackages.split(",").map { it.trim() }.filter { it.isNotEmpty() }.contains(pkg) }
@@ -132,6 +139,8 @@ class MainActivity : ComponentActivity() {
                             Text(deviceReply)
                             Text(capabilities)
                             Text(alarmState)
+                            Text("Información de pantalla: $dialStatus")
+                            OutlinedButton(enabled=connected,onClick={ble.query(2)}) { Text("Consultar resolución de esfera") }
                             ContactSettings(connected) { text -> ble.sendContacts(text) }
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
                             ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
@@ -168,6 +177,10 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(enabled = connected, onClick = { healthRecords = 0; health = "Consultando"; history(2) }) { Text("Consultar mediciones") }
                         }
                         if (section == 1) {
+                            Text("Deportes",style=MaterialTheme.typography.titleLarge)
+                            Text(sportStatus)
+                            OutlinedButton(enabled=connected,onClick={ble.query(3)}) {Text("Consultar sesiones del reloj")}
+                            PulseChart(pulseSeries)
                             Text("Registros locales recientes", style = MaterialTheme.typography.titleLarge)
                             if (saved.isEmpty()) Text("Sin registros guardados")
                             OutlinedButton(enabled = saved.isNotEmpty(), onClick = { clipboard.setText(AnnotatedString(saved.joinToString("\n"))) }) { Text("Copiar últimos registros (datos privados)") }
@@ -185,7 +198,7 @@ class MainActivity : ComponentActivity() {
                         
                         var clearConfirm by remember { mutableStateOf(false) }
                         OutlinedButton(onClick = { clearConfirm = true }) { Text("Eliminar registros locales") }
-                        if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); saved = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
+                        if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); saved = emptyList(); pulseSeries = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
                         OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
                         if (diagnostics) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }

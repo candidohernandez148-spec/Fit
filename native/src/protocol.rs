@@ -1,13 +1,30 @@
 //! Direct FreeFit protocol: battery and version verified on WAT-101 hardware.
 //! Activity decoding remains experimental; only apply to FC21.
 pub fn query(kind: i32) -> Option<&'static [u8]> {
-    match kind { 0 => Some(&[0x14]), 1 => Some(&[0x1f]), _ => None }
+    match kind { 0 => Some(&[0x14]), 1 => Some(&[0x1f]), 2 => Some(&[0x98,0x55]), 3 => Some(&[0x9b]), _ => None }
 }
 pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
         Some(0x85) if p.len()==2 => format!("Acuse clima: estado {}",p[1]),
         Some(0xe0) if p.len()>=3 => format!("Estado medición: tipo {}, valor {}",p[1],p[2]),
         Some(0xa2) if p.len()>=2 => "Evento de cámara recibido".into(),
+        Some(0x98) if p.len()>=9 && p[1]==0x55 => {
+            let w=u16::from_be_bytes([p[3],p[4]]);
+            let h=u16::from_be_bytes([p[5],p[6]]);
+            format!("Esfera: {w} × {h} px; forma {}; plataforma {}; tamaño código {}",p[2],p[7],p[8])
+        }
+        Some(0x9b) if p.len()>=4 && p[1..4]==[255,255,255] => "Fin de historial deportivo".into(),
+        Some(0x9b) if p.len()>=19 && p[1..3]==[254,1] => {
+            let duration=u32::from_be_bytes([p[4],p[5],p[6],p[7]]);
+            let steps=u32::from_be_bytes([p[11],p[12],p[13],p[14]]);
+            format!("Deporte en vivo: tipo {}; duración {duration} s; pulso {}; {steps} pasos",p[3],p[8])
+        }
+        Some(0x9b) if p.len()>=18 && p[1]!=254 && p[1]!=225 && p[1]!=255 && p[3]==1 => {
+            let t=u32::from_be_bytes([p[4],p[5],p[6],p[7]]);
+            let duration=u32::from_be_bytes([p[9],p[10],p[11],p[12]]);
+            let calories=u16::from_be_bytes([p[16],p[17]]);
+            format!("Sesión deportiva: epoch={t}; grupo {}; tipo {}; duración {duration} s; pulso medio {}; calorías (raw) {calories}",p[2],p[8],p[13])
+        }
         Some(0xe4) => format!("Respuesta de esfera: {} bytes",p.len()),
         Some(0x81) if p.len() >= 2 => format!("Acuse de hora: estado {}",p[1]),
         Some(0xd1) if p.len() >= 2 && p[1] <= 1 => format!("Búsqueda: {}",if p[1]==1 {"activada"} else {"desactivada"}),
@@ -69,7 +86,7 @@ mod tests {
         assert_eq!(describe(&[0x94, 0x07]), "Batería: 7%");
         assert_eq!(describe(&[0x9f, 0x30, 0x35, 0x2d, 0x32, 0x39, 0x2d, 0x31, 0x39, 0x2d, 0x32, 0x38, 0x01, 0x0a]), "Versión: 1.10");
     }
-    #[test] fn commands() { assert_eq!(query(0), Some(&[0x14][..])); assert_eq!(query(1), Some(&[0x1f][..])); assert_eq!(query(2), None); }
+    #[test] fn commands() { assert_eq!(query(0), Some(&[0x14][..])); assert_eq!(query(1), Some(&[0x1f][..])); assert_eq!(query(4), None); }
     #[test] fn battery() { assert_eq!(describe(&[0x94,75]), "Batería: 75%"); assert!(describe(&[0x94]).is_empty()); assert!(describe(&[0x94,255]).is_empty()); }
     #[test] fn version() { let mut p = [0;15]; p[0]=0x9f; p[12]=1; p[13]=10; assert_eq!(describe(&p[..14]), "Versión: 1.10"); assert!(describe(&p[..13]).is_empty()); }
     #[test] fn activity() { assert_eq!(describe(&[0xb3,1,0,0,0,10,0,2,0,0,0,8]), "Pasos: 10; calorías (raw): 2; distancia (raw): 8"); assert!(describe(&[0xb2,1]).is_empty()); }
@@ -275,4 +292,15 @@ fn contacts_and_hourly() {
     assert!(contact_frames("Ana|+123").is_none());
     assert!(contact_frames("abcdefg|123").is_none());
     assert!(describe(&[0x93,26,12,23,10,0,0,0,20,0,1,0,0,0,5]).contains("10:00: 20 pasos"));
+}
+
+#[cfg(test)]
+#[test]
+fn sport_and_dial_queries() {
+    assert_eq!(query(2),Some(&[0x98,0x55][..]));
+    assert_eq!(query(3),Some(&[0x9b][..]));
+    assert!(describe(&[0x98,0x55,1,1,64,1,124,0,2]).contains("320 × 380"));
+    assert_eq!(describe(&[0x9b,255,255,255]),"Fin de historial deportivo");
+    assert!(describe(&[0x9b,0,1,1,0,0,0,1,2,0,0,0,60,80,70,90,0,3]).contains("duración 60 s"));
+    assert!(describe(&[0x98,0x55]).is_empty());
 }

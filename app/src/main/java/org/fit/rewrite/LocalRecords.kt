@@ -8,7 +8,7 @@ class LocalRecords(context: Context): SQLiteOpenHelper(context,"fit-local.db",nu
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
     fun add(kind: Int, value: String) {
         val db = writableDatabase
-        if(kind in listOf(0x93,0x95,0x96)) {
+        if(kind in listOf(0x93,0x95,0x96,0x9b)) {
             // Avoid storing identical historical payloads more than once.
             val exists=db.rawQuery("SELECT 1 FROM records WHERE kind=? AND value=? LIMIT 1",arrayOf(kind.toString(),value)).use {it.moveToFirst()}
             if(exists) return
@@ -18,6 +18,9 @@ class LocalRecords(context: Context): SQLiteOpenHelper(context,"fit-local.db",nu
     }
     fun recent(): List<String> = readableDatabase.rawQuery("SELECT received,value FROM records ORDER BY id DESC LIMIT 50",null).use { c ->
         buildList { while(c.moveToNext()) add(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(c.getLong(0)))+" · "+c.getString(1)) }
+    }
+    fun pulseSeries():List<Int> = readableDatabase.rawQuery("SELECT value FROM records WHERE kind=225 ORDER BY id DESC LIMIT 100",null).use { c ->
+        buildList { val pattern=Regex("Pulso del reloj: (\\d+) BPM"); while(c.moveToNext()) pattern.find(c.getString(0))?.groupValues?.get(1)?.toIntOrNull()?.let { if(it in 1..255) add(it) } }.reversed()
     }
     fun clear() { writableDatabase.delete("records",null,null) }
 }

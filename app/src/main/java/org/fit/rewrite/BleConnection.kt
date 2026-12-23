@@ -153,7 +153,7 @@ class BleConnection(private val context: Context, private val report: (String) -
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
                 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
-                0xe4 -> 0xe4
+                0x98, 0x9b, 0xe4 -> opcode
                 else -> opcode or 0x80
             }
             if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
@@ -230,6 +230,8 @@ class BleConnection(private val context: Context, private val report: (String) -
                     val code = copy.firstOrNull()?.toInt()?.and(255)
                     if (code != null && code == expectedReply) {
                         val terminal = when(code) {
+                            0x9b -> copy.size >= 4 && copy.sliceArray(1..3).all { it.toInt() == -1 }
+                            0x98 -> copy.size >= 9 && copy[1].toInt() == 0x55
                             0x93 -> copy.size >= 15 && (copy[4].toInt() and 255) == 255
                             0x95, 0x96 -> copy.size >= 3 && (copy[1].toInt() and 255) == 255 && (copy[2].toInt() and 255) == 255
                             else -> true
