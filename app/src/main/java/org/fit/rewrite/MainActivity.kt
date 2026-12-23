@@ -112,6 +112,22 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(0) }.onFailure { append("Error de consulta") } }) { Text("Consultar batería") }
                         OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(1) }.onFailure { append("Error de consulta") } }) { Text("Consultar versión") }
                         OutlinedButton(onClick = { runCatching { ble.stop() }; append("Desconectado") }) { Text("Desconectar") }
+                        }
+                        if (section == 2) {
+                            Text("Controles experimentales")
+                            OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }
+                            OutlinedButton(enabled = connected, onClick = { confirmClock = true }) { Text("Sincronizar fecha y hora") }
+                            OutlinedButton(enabled = connected, onClick = { ble.control(1, true) }) { Text("Buscar reloj") }
+                            OutlinedButton(enabled = connected, onClick = { ble.control(1, false) }) { Text("Detener búsqueda") }
+                            OutlinedButton(enabled = connected, onClick = { ble.control(2, true) }) { Text("Activar pasos en vivo") }
+                            OutlinedButton(enabled = connected, onClick = { ble.control(2, false) }) { Text("Desactivar pasos en vivo") }
+                        }
+                        if (confirmClock) AlertDialog(onDismissRequest = { confirmClock = false }, title = { Text("Sincronizar hora") }, text = { Text("Ajustará la hora del reloj a la del teléfono y el idioma a español.") }, confirmButton = { TextButton(onClick = {
+                            confirmClock = false
+                            val now = System.currentTimeMillis()
+                            ble.control(3,true,now/1000,java.util.TimeZone.getDefault().getOffset(now)/1000,if(android.text.format.DateFormat.is24HourFormat(this@MainActivity)) 1 else 2,2)
+                        }) { Text("Sincronizar") } }, dismissButton = { TextButton(onClick = { confirmClock = false }) { Text("Cancelar") } })
+                        if (section == 0 || section == 1) {
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 Text("Sueño: $sleep")
