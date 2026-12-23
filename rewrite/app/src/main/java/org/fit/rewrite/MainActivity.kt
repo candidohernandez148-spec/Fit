@@ -22,10 +22,29 @@ object NativeCore {
     external fun packetHex(packet: ByteArray): String
     external fun queryPacket(kind: Int): ByteArray
     external fun describePacket(packet: ByteArray): String
+    external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
     private var log by mutableStateOf("Diagnóstico local WAT-101")
+    private var connected by mutableStateOf(false)
+    private var battery by mutableStateOf("—")
+    private var version by mutableStateOf("—")
+    private var activity by mutableStateOf("Sin datos")
+    private var diagnostics by mutableStateOf(false)
     private lateinit var ble: BleConnection
+    private fun receive(packet: ByteArray) {
+        val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
+        when (packet.firstOrNull()?.toInt()?.and(255)) {
+            0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
+            0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
+            0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
+        }
+    }
+    private fun history(kind: Int) {
+        val now = java.util.Calendar.getInstance()
+        runCatching { ble.history(kind, now.get(java.util.Calendar.YEAR), now.get(java.util.Calendar.MONTH) + 1, now.get(java.util.Calendar.DAY_OF_MONTH)) }
+            .onFailure { append("Error de consulta") }
+    }
     private fun append(message: String) { log = (log + "\n" + message).takeLast(24000) }
     private fun permissions() = if (Build.VERSION.SDK_INT >= 31)
         arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
@@ -37,7 +56,7 @@ class MainActivity : ComponentActivity() {
     private fun connect() { runCatching { ble.start() }.onFailure { append("Error: ${it.javaClass.simpleName}") } }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        ble = BleConnection(this, ::append)
+        ble = BleConnection(this, ::append, { connected = it; if (!it) { battery = "—"; version = "—"; activity = "Sin datos" } }, ::receive)
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
@@ -46,17 +65,37 @@ class MainActivity : ComponentActivity() {
                     Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Fit · WAT-101", style = MaterialTheme.typography.headlineLarge)
                         Text(if (ready) "Rust disponible" else "Rust no disponible; registro Kotlin")
-                        Text("Diagnóstico BLE. Consultas experimentales de solo lectura; protocolo pendiente de validar.")
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(if (connected) "WAT-101 · Conectado" else "WAT-101 · Sin conexión", style = MaterialTheme.typography.titleLarge)
+                                Text("Batería: $battery", style = MaterialTheme.typography.headlineMedium)
+                                Text("Firmware: $version")
+                            }
+                        }
+                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text("Actividad", style = MaterialTheme.typography.titleLarge)
+                                Text(activity)
+                                Text("Interpretación experimental; unidades sin verificar", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         Button(onClick = {
                             if (permissions().all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) connect()
                             else request.launch(permissions())
                         }) { Text("Buscar y conectar") }
-                        OutlinedButton(onClick = { runCatching { ble.query(0) }.onFailure { append("Error de consulta") } }) { Text("Consultar batería") }
-                        OutlinedButton(onClick = { runCatching { ble.query(1) }.onFailure { append("Error de consulta") } }) { Text("Consultar versión") }
+                        OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(0) }.onFailure { append("Error de consulta") } }) { Text("Consultar batería") }
+                        OutlinedButton(enabled = connected, onClick = { runCatching { ble.query(1) }.onFailure { append("Error de consulta") } }) { Text("Consultar versión") }
                         OutlinedButton(onClick = { runCatching { ble.stop() }; append("Desconectado") }) { Text("Desconectar") }
+                        Text("Consultas de historial (experimentales)")
+                        OutlinedButton(enabled = connected, onClick = { history(0) }) { Text("Consultar actividad de hoy") }
+                        OutlinedButton(enabled = connected, onClick = { history(1) }) { Text("Consultar sueño de hoy") }
+                        OutlinedButton(enabled = connected, onClick = { history(2) }) { Text("Consultar mediciones de hoy") }
+                        OutlinedButton(onClick = { diagnostics = !diagnostics }) { Text(if (diagnostics) "Ocultar diagnóstico" else "Mostrar diagnóstico") }
+                        if (diagnostics) {
                         OutlinedButton(onClick = { clipboard.setText(AnnotatedString(log)) }) { Text("Copiar registro (puede incluir datos privados)") }
                         OutlinedButton(onClick = { log = "" }) { Text("Limpiar registro") }
                         Text(log)
+                        }
                     }
                 }
             }

@@ -31,3 +31,9 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_queryPacket(env: JNIEnv, 
 pub extern "system" fn Java_org_fit_rewrite_NativeCore_describePacket(env: JNIEnv, _obj: JObject, packet: JByteArray) -> jstring {
     env.convert_byte_array(packet).ok().and_then(|b| env.new_string(protocol::describe(&b)).ok()).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_historyPacket(env: JNIEnv, _obj: JObject, kind: jint, year: jint, month: jint, day: jint) -> jni::sys::jbyteArray {
+    let packet = protocol::history(kind, year, month, day);
+    env.byte_array_from_slice(packet.as_ref().map(|p| &p[..]).unwrap_or(&[])).map(|a| a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

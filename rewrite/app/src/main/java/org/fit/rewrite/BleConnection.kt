@@ -10,7 +10,7 @@ import android.os.Looper
 import java.util.ArrayDeque
 
 @SuppressLint("MissingPermission")
-class BleConnection(private val context: Context, private val report: (String) -> Unit) {
+class BleConnection(private val context: Context, private val report: (String) -> Unit, private val onReady: (Boolean) -> Unit, private val onPacket: (ByteArray) -> Unit) {
     private val handler = Handler(Looper.getMainLooper())
     private val adapter get() = context.getSystemService(BluetoothManager::class.java).adapter
     private var gatt: BluetoothGatt? = null
@@ -49,6 +49,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         arm()
     }
     fun stop() {
+        onReady(false)
         handler.removeCallbacks(timeout)
         stopScan()
         val old = gatt
@@ -64,6 +65,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (c == null) {
             pending = null
             report("Suscripciones: $subscribed/2; MTU $mtu. Escuchando datos")
+            onReady(dataReady)
             return
         }
         val d = c.getDescriptor(Wat101Profile.cccd)
@@ -84,13 +86,14 @@ class BleConnection(private val context: Context, private val report: (String) -
             pending = null; report("Escritura CCCD rechazada: ${c.uuid}"); next(g)
         }
     }
-    fun query(kind: Int) {
+    fun query(kind: Int) = send(runCatching { NativeCore.queryPacket(kind) }.getOrNull())
+    fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
+    private fun send(packet: ByteArray?) {
         val g = gatt
         if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending) {
             report("Canal de datos no listo u operación en curso"); return
         }
-        val packet = runCatching { NativeCore.queryPacket(kind) }.getOrNull()
-        if (packet == null || packet.size != 1) { report("Comando no disponible"); return }
+        if (packet == null || packet.isEmpty() || packet.size > mtu - 3) { report("Comando no disponible"); return }
         val c = g.getService(Wat101Profile.data.service)?.getCharacteristic(Wat101Profile.data.write)
         if (c == null) { report("FC20 no disponible"); return }
         queryPending = true
@@ -171,6 +174,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 }
                 report("RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
+                    onPacket(copy)
                     runCatching { NativeCore.describePacket(copy) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { report("Interpretación candidata: $it") }
                 }
             }

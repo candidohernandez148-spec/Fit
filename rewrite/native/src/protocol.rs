@@ -31,3 +31,20 @@ mod tests {
     #[test] fn version() { let mut p = [0;15]; p[0]=0x9f; p[12]=1; p[13]=10; assert_eq!(describe(&p[..14]), "Versión: 1.10"); assert!(describe(&p[..13]).is_empty()); }
     #[test] fn activity() { assert_eq!(describe(&[0xb3,1,0,0,0,10,0,2,0,0,0,8]), "Pasos: 10; calorías (raw): 2; distancia (raw): 8"); assert!(describe(&[0xb2,1]).is_empty()); }
 }
+
+pub fn history(kind: i32, year: i32, month: i32, day: i32) -> Option<[u8;4]> {
+    let cmd = match kind { 0 => 0x13, 1 => 0x15, 2 => 0x16, _ => return None };
+    if !(2000..=2255).contains(&year) || !(1..=12).contains(&month) { return None; }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max = match month { 2 => if leap {29} else {28}, 4|6|9|11 => 30, _ => 31 };
+    if !(1..=max).contains(&day) { return None; }
+    Some([cmd, (year-2000) as u8, month as u8, day as u8])
+}
+#[cfg(test)]
+#[test]
+fn history_dates() {
+    assert_eq!(history(0,2026,12,23),Some([0x13,26,12,23]));
+    assert_eq!(history(1,2024,2,29),Some([0x15,24,2,29]));
+    assert_eq!(history(2,2026,2,29),None);
+    assert_eq!(history(3,2026,12,23),None);
+}
