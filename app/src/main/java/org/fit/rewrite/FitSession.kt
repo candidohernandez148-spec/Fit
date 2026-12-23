@@ -60,6 +60,7 @@ object FitSession {
             onReady?.invoke(ready)
         },{packet->
             val code=packet.firstOrNull()?.toInt()?.and(255)
+            if(code==0xe1||code==0x96)HealthData.parse(packet).forEach{HealthData.put(store.writableDatabase,it)}
             if(code==0x95)HistoryPackets.sleep(packet).forEach{StructuredHistory.putSleep(store.writableDatabase,it)}
             if(code==0x9b && sportActive){
                 routes.header(packet)

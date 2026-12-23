@@ -106,6 +106,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
+    fun measure(kind:Int,enable:Boolean):Boolean{if(kind !in 0..2||!idle)return false;send(runCatching{NativeCore.extraPacket(0,intArrayOf(kind,if(enable)1 else 0),"")}.getOrNull());return queryPending}
     fun extra(kind: Int, values: IntArray, message: String = "") {if(kind!=6)send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())}
     fun weather(values:IntArray):Boolean {
         if(!dataReady || queryPending || expectedReply!=null || batchActive) return false

@@ -75,12 +75,14 @@ class MainActivity : ComponentActivity() {
     private var dayOffset by mutableStateOf(0)
     private var sleepRecords = 0
     private var healthRecords = 0
+    private var activeMeasure by mutableStateOf<Int?>(null)
+    private var measureStatus by mutableStateOf("Selecciona una medición")
     private fun selectedDate() = java.util.Calendar.getInstance().apply { add(java.util.Calendar.DAY_OF_MONTH, -dayOffset) }
     private lateinit var ble: BleConnection
     private fun receive(packet: ByteArray) {
         val decoded = runCatching { NativeCore.describePacket(packet) }.getOrDefault("")
         val code = packet.firstOrNull()?.toInt()?.and(255)
-        if(code in listOf(0x95,0x9b,0xdd))historyRevision++
+        if(code in listOf(0x95,0x9b,0xdd,0x96,0xe1))historyRevision++
         if (decoded.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !decoded.startsWith("Fin de") && decoded != "Sin medición disponible") {
             saved = store.recent()
             pulseSeries = store.pulseSeries()
@@ -125,7 +127,7 @@ class MainActivity : ComponentActivity() {
         FitSession.onSync={syncStatus=it}
         syncStatus=FitSession.syncStatus
         FitSession.onPacket=::receive
-        FitSession.onReady={ connected = it; if(!it){sleepRecords=0;healthRecords=0}; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
+        FitSession.onReady={ connected = it; if(!it){sleepRecords=0;healthRecords=0;activeMeasure=null;measureStatus="Reloj desconectado"}; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
         connected=FitSession.connected
         FitSession.replay()
         weatherStatus=FitSession.weather.status
@@ -184,7 +186,7 @@ class MainActivity : ComponentActivity() {
                             Text(deviceReply)
                             Text(capabilities)
                             Text(alarmState)
-                            Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it;FitSession.allowMedia=it});Text("Permitir control multimedia")}
+                            MusicPanel(allowMedia){allowMedia=it;FitSession.allowMedia=it}
                             Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Abrir cámara del sistema con evento")}
                             OutlinedButton(enabled=connected,onClick={startActivity(android.content.Intent(this@MainActivity,RemoteCameraActivity::class.java))}) {Text("Cámara remota con captura")}
                             Row {Switch(checked=allowCalls,onCheckedChange={if(it)callPermission.launch(Manifest.permission.READ_PHONE_STATE) else {allowCalls=false;FitSession.allowCalls=false}});Text("Avisar llamadas entrantes")}
@@ -206,6 +208,9 @@ class MainActivity : ComponentActivity() {
                             ble.control(3,true,now/1000,java.util.TimeZone.getDefault().getOffset(now)/1000,if(android.text.format.DateFormat.is24HourFormat(this@MainActivity)) 1 else 2,2)
                         }) { Text("Sincronizar") } }, dismissButton = { TextButton(onClick = { confirmClock = false }) { Text("Cancelar") } })
                         if (section == 1) {
+                        HealthCards(store,historyRevision,connected,activeMeasure,measureStatus){kind,start->
+                            if(ble.measure(kind,start)){activeMeasure=if(start)kind else null;measureStatus=if(start)"Solicitud de medición enviada; esperando datos" else "Solicitud de detención enviada"}else measureStatus="Canal ocupado; reintenta al terminar la sincronización"
+                        }
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
                                 FitSummary("Sueño",sleep)
