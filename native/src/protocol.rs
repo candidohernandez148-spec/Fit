@@ -398,3 +398,51 @@ fn zk_message_vectors(){
     let p=message_frames_zk(1,"12345678901234567").unwrap();
     assert_eq!(p[0].len(),20);assert_eq!(p[1],vec![35,1,1,255]);
 }
+
+pub fn zk_dial(data:&[u8],packet_size:usize,id:Option<&str>)->Option<Vec<u8>> {
+    if data.is_empty() || data.len()>524288 || !(21..=509).contains(&packet_size) {return None;}
+    let mut bin=Vec::new();
+    if let Some(id)=id {
+        if id.is_empty() || id.len()>15 {return None;}
+        bin.resize(32,0);bin[0]=id.len() as u8;bin[1..1+id.len()].copy_from_slice(id.as_bytes());
+    }
+    bin.extend_from_slice(data);
+    let size=packet_size-14;
+    let per_group=4096usize.div_ceil(size);
+    let count=bin.chunks(4096).map(|g|g.len().div_ceil(size)).sum::<usize>();
+    if count>65535 {return None;}
+    let sum=bin.iter().fold(0u16,|s,&b|s.wrapping_add(b as u16));
+    let mut init=vec![0xe4,0x51,1,0];
+    init.extend((count as u16).to_be_bytes());init.extend((bin.len() as u32).to_be_bytes());
+    init.push(0);init.extend((size as u16).to_be_bytes());init.extend([0,1,0,0,0,0]);init.extend(sum.to_be_bytes());
+    // Internal JNI transport: u16 length, packet, zero length at group boundary.
+    let mut out=Vec::new();
+    let append=|out:&mut Vec<u8>,p:&[u8]| {out.extend((p.len() as u16).to_be_bytes());out.extend(p);};
+    append(&mut out,&init);out.extend([0,0]);
+    let mut running=0u16;
+    for (g,group) in bin.chunks(4096).enumerate(){
+        for (j,chunk) in group.chunks(size).enumerate(){
+            let n=g*per_group+j+1;
+            running=chunk.iter().fold(running,|s,&b|s.wrapping_add(b as u16));
+            let mut p=vec![0xe4,0x52,1,2];
+            p.extend((n as u16).to_be_bytes());p.extend(((j*size) as u32).to_be_bytes());
+            p.extend([(n*100/count) as u8,0]);p.extend(running.to_be_bytes());p.extend(chunk);
+            append(&mut out,&p);
+        }
+        out.extend([0,0]);
+    }
+    Some(out)
+}
+#[cfg(test)]
+#[test]
+fn zk_dial_groups(){
+    let data=vec![1;4097];let v=zk_dial(&data,240,None).unwrap();
+    assert_eq!(&v[..8],&[0,21,0xe4,0x51,1,0,0,20]);
+    assert_eq!(&v[8..12],&[0,0,16,1]);
+    assert_eq!(&v[21..25],&[16,1,0,0]);
+    let mut i=0;let mut groups=0;let mut packets=0;
+    while i<v.len(){let n=u16::from_be_bytes([v[i],v[i+1]]) as usize;i+=2;if n==0{groups+=1;continue;}packets+=1;i+=n;}
+    assert_eq!((groups,packets),(3,21));
+    assert!(zk_dial(&[],240,None).is_none());
+    assert!(zk_dial(&data,20,None).is_none());
+}

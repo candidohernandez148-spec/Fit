@@ -119,3 +119,9 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_messageFramesZk(mut env:J
     })().unwrap_or_default();
     env.byte_array_from_slice(&data).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_zkDial(mut env:JNIEnv,_obj:JObject,data:jni::objects::JByteArray,size:jint,id:jni::objects::JString)->jni::sys::jbyteArray {
+    let out=(||{let v=env.convert_byte_array(data).ok()?;let s:String=env.get_string(&id).ok()?.into();protocol::zk_dial(&v,usize::try_from(size).ok()?,if s.is_empty(){None}else{Some(&s)})})().unwrap_or_default();
+    env.byte_array_from_slice(&out).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

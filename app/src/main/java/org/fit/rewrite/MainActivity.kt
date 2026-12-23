@@ -28,6 +28,7 @@ object NativeCore {
     external fun messageFramesZk(kind:Int,message:String):ByteArray
     external fun messageFrames(kind:Int, message:String):ByteArray
     external fun contactFrames(contacts:String):ByteArray
+    external fun zkDial(data:ByteArray,size:Int,id:String):ByteArray
     external fun dialFrames(data:ByteArray):ByteArray
     external fun weatherJl(values:IntArray):ByteArray
     external fun rgb565(values:IntArray):ByteArray
@@ -54,6 +55,7 @@ class MainActivity : ComponentActivity() {
     }
     private var allowCalls by mutableStateOf(false)
     private var dialFile by mutableStateOf<ByteArray?>(null)
+    private var advancedDialId by mutableStateOf("fit")
     private var dialConfirm by mutableStateOf(false)
     private var gpsStatus by mutableStateOf("Sin ruta recibida")
     private val dialPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -171,9 +173,10 @@ class MainActivity : ComponentActivity() {
                             Text("Información de pantalla: $dialStatus")
                             OutlinedButton(enabled=connected,onClick={ble.query(if(displayMode==0) 2 else 4)}) { Text("Consultar resolución de esfera") }
                             OutlinedButton(enabled=connected && displayMode==0 && ble.deviceMode==0 && ble.displayWidth>0 && ble.displayHeight>0,onClick={imagePicker.launch(arrayOf("image/*"))}) {Text("Crear esfera RGB565 desde imagen")}
-                            Text("La esfera avanzada modo 3 requiere el archivo y transporte JL/ZK específicos; no se enviará con el formato 98.")
-                            OutlinedButton(enabled=connected && displayMode==0 && ble.deviceMode==0,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
-                            if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{ble.sendDial(it)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
+                            Text("Esferas avanzadas: importa un archivo watch/BIN compatible con el modelo. Consulta primero la resolución.")
+                            if(displayMode!=null && displayMode!=0) OutlinedTextField(value=advancedDialId,onValueChange={advancedDialId=it},label={Text("Identificador de esfera (si requerido)")},singleLine=true)
+                            OutlinedButton(enabled=connected && displayMode!=null,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
+                            if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{if(displayMode==0)ble.sendDial(it) else ble.sendZkDial(it,advancedDialId)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
                             Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it;FitSession.allowMedia=it});Text("Permitir control multimedia")}
                             Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Abrir cámara del sistema con evento")}
                             OutlinedButton(enabled=connected,onClick={startActivity(android.content.Intent(this@MainActivity,RemoteCameraActivity::class.java))}) {Text("Cámara remota con captura")}

@@ -26,6 +26,13 @@ class BleConnection(private val context: Context, private val report: (String) -
     private val outgoing = ArrayDeque<ByteArray>()
     private var batchActive = false
     private var dial: ByteArray? = null
+    private var zkGroups: List<List<ByteArray>>? = null
+    private var zkGroup=0
+    private var zkIndex=0
+    private var zkAck:Int?=null
+    private var zkPacketSize=0
+    private var zkStoreId=false
+    private val zkTimeout=Runnable { finishZk("Esfera avanzada: tiempo de espera agotado") }
     private var dialIndex = 0
     private var dialRetries = 0
     private var dialAck: Int? = null
@@ -68,6 +75,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun stop() {
         handler.removeCallbacks(replyTimeout)
         handler.removeCallbacks(dialTimeout); dial=null;dialAck=null
+        handler.removeCallbacks(zkTimeout);zkGroups=null;zkAck=null;zkPacketSize=0;zkStoreId=false
         handler.removeCallbacks(nextFrame); outgoing.clear(); batchActive = false
         deviceMode=null;dialMode=null;displayWidth=0;displayHeight=0
         expectedReply = null; lastHistory = null; lastHistoryAt = 0L
@@ -114,13 +122,46 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     fun extra(kind: Int, values: IntArray, message: String = "") = send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())
     fun weather(values:IntArray):Boolean {
-        if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null) return false
+        if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null || zkGroups!=null) return false
         val p=runCatching { if(deviceMode==6) NativeCore.weatherJl(values) else if(deviceMode==0) NativeCore.extraPacket(2,intArrayOf(values[0],if(values[1]<=0)1 else 0,kotlin.math.abs(values[1])),"") else byteArrayOf() }.getOrNull() ?: return false
         if(p.isEmpty())return false;send(p);return queryPending
     }
+    fun sendZkDial(data:ByteArray,id:String):Boolean {
+        if(!dataReady || dialMode==null || dialMode==0 || zkPacketSize<21 || queryPending || expectedReply!=null || batchActive || dial!=null || zkGroups!=null || pending!=null || queue.isNotEmpty()) return false
+        if(zkStoreId && id.isBlank()) {report("Esfera: identificador requerido");return false}
+        val packed=runCatching{NativeCore.zkDial(data,minOf(zkPacketSize,mtu-3),if(zkStoreId)id else "")}.getOrNull() ?: return false
+        val groups=mutableListOf<List<ByteArray>>();var group=mutableListOf<ByteArray>();var i=0
+        while(i+2<=packed.size){
+            val n=((packed[i].toInt() and 255) shl 8)+(packed[i+1].toInt() and 255);i+=2
+            if(n==0){if(group.isEmpty())return false;groups.add(group);group=mutableListOf();continue}
+            if(n>mtu-3 || i+n>packed.size)return false
+            group.add(packed.copyOfRange(i,i+n));i+=n
+        }
+        if(i!=packed.size || group.isNotEmpty() || groups.size<2)return false
+        zkGroups=groups;zkGroup=0;zkIndex=0;zkAck=null
+        pumpZk();return queryPending
+    }
+    private fun finishZk(message:String){handler.removeCallbacks(zkTimeout);zkGroups=null;zkAck=null;report(message)}
+    private fun pumpZk(){
+        val groups=zkGroups?:return
+        val group=groups[zkGroup]
+        if(queryPending)return
+        if(zkIndex>=group.size){
+            val ack=zkAck
+            if(ack==null){handler.removeCallbacks(zkTimeout);handler.postDelayed(zkTimeout,10000);return}
+            handler.removeCallbacks(zkTimeout)
+            if(ack!=0){finishZk("Esfera avanzada rechazada: estado $ack");return}
+            zkGroup++;zkIndex=0;zkAck=null
+            if(zkGroup>=groups.size){finishZk("Esfera avanzada: todos los grupos confirmados");return}
+            report("Esfera avanzada: grupo $zkGroup de ${groups.size-1}")
+            pumpZk();return
+        }
+        send(group[zkIndex],true)
+        if(!queryPending)finishZk("Escritura de esfera avanzada rechazada")
+    }
     fun sendDial(data:ByteArray):Boolean {
         if(dialMode!=0 || deviceMode!=0) {report("Esfera: variante avanzada requiere otro transporte");return false}
-        if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null || pending!=null || queue.isNotEmpty() || mtu<151) return false
+        if(!dataReady || queryPending || expectedReply!=null || batchActive || dial!=null || zkGroups!=null || pending!=null || queue.isNotEmpty() || mtu<151) return false
         val p=runCatching { NativeCore.dialFrames(data) }.getOrNull() ?: return false
         if(p.isEmpty() || p.size%148!=0) return false
         dial=p;dialIndex=0;dialRetries=0;dialAck=null;sendDialBlock();return queryPending
@@ -150,7 +191,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     fun sendContacts(text:String):Boolean = enqueueFrames(runCatching { NativeCore.contactFrames(text) }.getOrNull())
     private fun enqueueFrames(packed:ByteArray?):Boolean {
-        if (!dataReady || queryPending || expectedReply != null || batchActive || dial != null || pending != null || queue.isNotEmpty()) return false
+        if (!dataReady || queryPending || expectedReply != null || batchActive || dial != null || zkGroups!=null || pending != null || queue.isNotEmpty()) return false
         if(packed==null) return false
         if(packed.isEmpty()) return false
         val frames=ArrayDeque<ByteArray>()
@@ -171,7 +212,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     private fun send(packet: ByteArray?, fromBatch:Boolean=false) {
         val g = gatt
-        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null || ((batchActive || dial != null) && !fromBatch)) {
+        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null || ((batchActive || dial != null || zkGroups!=null) && !fromBatch)) {
             report("Canal de datos no listo u operación en curso"); return
         }
         if (packet == null || packet.isEmpty() || packet.size > mtu - 3) { report("Comando no disponible"); return }
@@ -197,11 +238,12 @@ class BleConnection(private val context: Context, private val report: (String) -
             expectedReply = when(opcode) {
                 0x02, 0x23, 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
                 0x98 -> if (dial != null) null else opcode
-                0x9b, 0xe4 -> opcode
+                0xe4 -> if(zkGroups!=null) null else opcode
+                0x9b -> opcode
                 else -> opcode or 0x80
             }
             if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
-            report(if (opcode == 0x98 && dial != null) "TX esfera: bloque ${dialIndex+1}" else if (opcode == 0x23 || opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
+            report(if(opcode==0xe4 && zkGroups!=null) "TX esfera avanzada: grupo $zkGroup, paquete $zkIndex" else if (opcode == 0x98 && dial != null) "TX esfera: bloque ${dialIndex+1}" else if (opcode == 0x23 || opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
         else { queryPending = false; report("Consulta rechazada") }
     }
@@ -213,6 +255,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 handler.removeCallbacks(timeout)
                 if (status != BluetoothGatt.GATT_SUCCESS) { expectedReply = null; handler.removeCallbacks(replyTimeout) }
                 report("Escritura local: $status; no confirma respuesta del reloj")
+                if(zkGroups!=null){if(status!=BluetoothGatt.GATT_SUCCESS)finishZk("Error de escritura avanzada") else {zkIndex++;handler.postDelayed({pumpZk()},10)}}
                 if(dial!=null) { if(status!=BluetoothGatt.GATT_SUCCESS) finishDial("Error de escritura de esfera") else {handler.postDelayed(dialTimeout,15000);advanceDial()} }
                 if(batchActive) { if(status==BluetoothGatt.GATT_SUCCESS) handler.postDelayed(nextFrame,100) else {outgoing.clear();batchActive=false} }
             }
@@ -273,9 +316,14 @@ class BleConnection(private val context: Context, private val report: (String) -
                 report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x23,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
-                    if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0}
+                    if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0;zkStoreId=(copy.getOrNull(28)?.toInt()?.and(64)?:0)!=0}
                     if(code==0x98 && copy.size>=9 && copy[1].toInt()==0x55){displayWidth=((copy[3].toInt() and 255) shl 8)+(copy[4].toInt() and 255);displayHeight=((copy[5].toInt() and 255) shl 8)+(copy[6].toInt() and 255)}
-                    if(code==0xe4 && copy.size>=17 && copy[1].toInt()==0x53){displayWidth=((copy[13].toInt() and 255) shl 8)+(copy[14].toInt() and 255);displayHeight=((copy[15].toInt() and 255) shl 8)+(copy[16].toInt() and 255)}
+                    if(code==0xe4 && copy.size>=17 && copy[1].toInt()==0x53){zkPacketSize=((copy[11].toInt() and 255) shl 8)+(copy[12].toInt() and 255);displayWidth=((copy[13].toInt() and 255) shl 8)+(copy[14].toInt() and 255);displayHeight=((copy[15].toInt() and 255) shl 8)+(copy[16].toInt() and 255)}
+                    if(code==0xe4 && zkGroups!=null && copy.size>=3){
+                        if(zkGroup==0 && copy[1].toInt()==0x51)zkAck=if((copy[2].toInt() and 255)<=2)0 else copy[2].toInt() and 255
+                        else if(zkGroup>0 && copy[1].toInt()==0x52 && copy.size>=10)zkAck=copy[9].toInt() and 255
+                        if(zkAck!=null && !queryPending && zkIndex>=(zkGroups?.getOrNull(zkGroup)?.size?:Int.MAX_VALUE))pumpZk()
+                    }
                     if (code==0x98 && dial!=null && copy.size>=2) {
                         val sub=copy[1].toInt() and 255
                         if(sub==0x53 && dialIndex==(dial!!.size/148)-1) dialAck=2
