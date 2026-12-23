@@ -8,6 +8,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -28,10 +39,7 @@ object NativeCore {
     external fun messageFramesZk(kind:Int,message:String):ByteArray
     external fun messageFrames(kind:Int, message:String):ByteArray
     external fun contactFrames(contacts:String):ByteArray
-    external fun zkDial(data:ByteArray,size:Int,id:String):ByteArray
-    external fun dialFrames(data:ByteArray):ByteArray
     external fun weatherJl(values:IntArray):ByteArray
-    external fun rgb565(values:IntArray):ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -48,36 +56,17 @@ class MainActivity : ComponentActivity() {
     private var deviceReply by mutableStateOf("Sin respuesta de configuración")
     private var allowMedia by mutableStateOf(false)
     private var allowCamera by mutableStateOf(false)
-    private var displayMode by mutableStateOf<Int?>(null)
     private var weatherStatus by mutableStateOf("Desactivado")
-    private var personalBusy by mutableStateOf(false)
-    private var personalRevision by mutableStateOf(0)
-    private var personalUrl by mutableStateOf("")
-    private var customDial=false
-    private fun personalWork(work:()->PersonalDials.Entry){
-        if(personalBusy)return
-        personalBusy=true
-        Thread{val result=runCatching{work()};runOnUiThread{if(isDestroyed)return@runOnUiThread;personalBusy=false;result.onSuccess{entry->dialFile=PersonalDials.read(entry);customDial=entry.custom;dialConfirm=true;personalRevision++}.onFailure{append("Esfera: "+(it.message?:"conversor no disponible"))}}}.start()
-    }
-    private val imagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if(uri!=null && displayMode==3){val w=ble.displayWidth;val h=ble.displayHeight;personalWork{PersonalDials.create(applicationContext,uri,w,h)}} else if(uri!=null) {customDial=false;dialFile=runCatching{DialImage.convert(this,uri,ble.displayWidth,ble.displayHeight)}.getOrNull();dialConfirm=dialFile?.isNotEmpty()==true;if(!dialConfirm)append("No se pudo convertir la imagen")}
-    }
     private var allowCalls by mutableStateOf(false)
-    private var dialFile by mutableStateOf<ByteArray?>(null)
-    private var advancedDialId by mutableStateOf("fit")
-    private var dialConfirm by mutableStateOf(false)
     private var gpsStatus by mutableStateOf("Sin ruta recibida")
-    private val dialPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        customDial=false;dialFile = uri?.let { runCatching { contentResolver.openInputStream(it)?.use { s -> val out=java.io.ByteArrayOutputStream();val buf=ByteArray(8192);while(true){val n=s.read(buf);if(n<0)break;if(out.size()+n>524288)error("Archivo demasiado grande");out.write(buf,0,n)};out.toByteArray() } }.getOrNull() }; dialConfirm=dialFile?.isNotEmpty()==true
-    }
     private val callPermission=registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowCalls=it;FitSession.allowCalls=it }
     private val callReceiver=object:android.content.BroadcastReceiver(){override fun onReceive(context:android.content.Context?,intent:android.content.Intent?){if(!allowCalls||!connected)return;when(intent?.getStringExtra(android.telephony.TelephonyManager.EXTRA_STATE)){android.telephony.TelephonyManager.EXTRA_STATE_RINGING->ble.extra(3,intArrayOf(1));android.telephony.TelephonyManager.EXTRA_STATE_IDLE,android.telephony.TelephonyManager.EXTRA_STATE_OFFHOOK->ble.extra(3,intArrayOf(0))}}}
     private var allowAlerts by mutableStateOf(false)
     private var alertPackages by mutableStateOf("com.whatsapp")
     private var section by mutableStateOf(0)
+    private var syncStatus by mutableStateOf("Sin sincronizar")
     private var confirmClock by mutableStateOf(false)
     private var sportStatus by mutableStateOf("Sin consultar")
-    private var dialStatus by mutableStateOf("Sin consultar")
     private var pulseSeries by mutableStateOf(emptyList<Int>())
     private var historyRevision by mutableStateOf(0)
     private var saved by mutableStateOf(emptyList<String>())
@@ -100,11 +89,9 @@ class MainActivity : ComponentActivity() {
             0xdd -> if(decoded.isNotEmpty()) gpsStatus=decoded
             0x99 -> Unit
             0xa2 -> if(packet.getOrNull(1)?.toInt()==3 && allowCamera && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { allowCamera=false;PhoneIntegrations.camera(this) }
-            0x98 -> if (decoded.isNotEmpty()) dialStatus = decoded
-            0x9b -> if (decoded.isNotEmpty()) sportStatus = decoded
-            0x83 -> {if(decoded.isNotEmpty()) capabilities=decoded;displayMode=ble.dialMode}
+            0x9b -> if (decoded.isNotEmpty()) sportStatus = if(decoded.startsWith("Fin de")) "Sin sesiones nuevas o consulta finalizada" else decoded
+            0x83 -> {if(decoded.isNotEmpty()) capabilities=decoded}
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0xe4 -> if(decoded.isNotEmpty()) dialStatus=decoded
             0x85, 0x90, 0xe0, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
@@ -135,8 +122,10 @@ class MainActivity : ComponentActivity() {
         pulseSeries = store.pulseSeries()
         ble = FitSession.ensure(applicationContext)
         FitSession.onLog=::append
+        FitSession.onSync={syncStatus=it}
+        syncStatus=FitSession.syncStatus
         FitSession.onPacket=::receive
-        FitSession.onReady={ connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
+        FitSession.onReady={ connected = it; if(!it){sleepRecords=0;healthRecords=0}; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
         connected=FitSession.connected
         FitSession.replay()
         weatherStatus=FitSession.weather.status
@@ -145,13 +134,27 @@ class MainActivity : ComponentActivity() {
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    Column(modifier = Modifier.padding(20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Fit · WAT-101", style = MaterialTheme.typography.headlineLarge)
-                        TabRow(selectedTabIndex = section) { listOf("Inicio", "Salud", "Reloj", "Ajustes").forEachIndexed { i, label -> Tab(selected = section == i, onClick = { section = i }, text = { Text(label) }) } }
-                        Text(if (ready) "Rust disponible" else "Rust no disponible; registro Kotlin")
-                        if (section == 0 || section == 2) {
+            FitTheme {
+                Scaffold(
+                    containerColor=MaterialTheme.colorScheme.background,
+                    topBar={FitHeader(section,connected)},
+                    bottomBar={NavigationBar{listOf("Inicio","Salud","Reloj","Ajustes").forEachIndexed{i,label->
+                        NavigationBarItem(selected=section==i,onClick={section=i},icon={FitNavIcon(i)},label={Text(label)})
+                    }}}
+                ){padding->
+                    Column(modifier=Modifier.fillMaxSize().padding(padding).padding(horizontal=18.dp).verticalScroll(rememberScrollState()).padding(top=8.dp,bottom=20.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                        if(!ready)Text("Motor Rust no disponible",color=MaterialTheme.colorScheme.error)
+                        if(section==0){
+                            FitOverview(connected,battery,version,activity,syncStatus)
+                            Button(enabled=connected,onClick={FitSession.synchronize()},modifier=Modifier.fillMaxWidth()){Text("Sincronizar ahora")}
+                            if(!connected)Button(onClick={if(permissions().all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED})connect()else request.launch(permissions())},modifier=Modifier.fillMaxWidth()){Text("Conectar reloj")}
+                            FitSection("Tu bienestar")
+                            FitSummary("Sueño",sleep)
+                            FitSummary("Salud",health)
+                            FitSummary("Deporte",sportStatus)
+                            OutlinedButton(onClick={section=1},modifier=Modifier.fillMaxWidth()){Text("Ver historial completo")}
+                        }
+                        if (section == 2) {
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(if (connected) "WAT-101 · Conectado" else "WAT-101 · Sin conexión", style = MaterialTheme.typography.titleLarge)
@@ -177,25 +180,10 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(onClick = { FitConnectionService.stop(this@MainActivity); append("Desconectando") }) { Text("Desconectar") }
                         }
                         if (section == 2) {
-                            Text("Controles experimentales")
+                            FitSection("Controles del reloj")
                             Text(deviceReply)
                             Text(capabilities)
                             Text(alarmState)
-                            Text("Información de pantalla: $dialStatus")
-                            OutlinedButton(enabled=connected,onClick={ble.query(if(displayMode==0) 2 else 4)}) { Text("Consultar resolución de esfera") }
-                            OutlinedButton(enabled=connected && !personalBusy && (displayMode==3 || (displayMode==0 && ble.deviceMode==0)) && ble.displayWidth>0 && ble.displayHeight>0,onClick={imagePicker.launch(arrayOf("image/*"))}) {Text(if(displayMode==3)"Crear esfera Jieli desde imagen" else "Crear esfera RGB565 desde imagen")}
-                            Text("Esferas avanzadas: utiliza archivos compatibles con el modelo.")
-                            if(displayMode==3 && ble.displayWidth>0 && ble.displayHeight>0){
-                                val w=ble.displayWidth;val h=ble.displayHeight
-                                OutlinedTextField(value=personalUrl,onValueChange={personalUrl=it},label={Text("URL HTTPS de esfera compatible")},singleLine=true)
-                                OutlinedButton(enabled=!personalBusy && personalUrl.startsWith("https://"),onClick={val url=personalUrl;personalWork{PersonalDials.download(applicationContext,url,w,h)}}){Text("Descargar a biblioteca local")}
-                                if(personalBusy)Text("Procesando archivo…")
-                                val entries=remember(w,h,personalRevision){PersonalDials.list(applicationContext,w,h)}
-                                entries.forEach{entry->OutlinedButton(enabled=!personalBusy,onClick={runCatching{PersonalDials.read(entry)}.onSuccess{dialFile=it;customDial=entry.custom;dialConfirm=true}.onFailure{append("No se pudo leer esfera")}}){Text((if(entry.custom)"Fotografía" else "Descarga")+" · "+entry.file.name.take(8))}}
-                            }
-                            if(displayMode!=null && displayMode!=0) OutlinedTextField(value=advancedDialId,onValueChange={advancedDialId=it},label={Text("Identificador de esfera (si requerido)")},singleLine=true)
-                            OutlinedButton(enabled=connected && displayMode!=null,onClick={dialPicker.launch(arrayOf("application/octet-stream","*/*"))}) {Text("Seleccionar esfera BIN compatible")}
-                            if(dialConfirm) AlertDialog(onDismissRequest={dialConfirm=false;dialFile=null},title={Text("Transferir esfera")},text={Text("Solo archivos BIN creados para la resolución y plataforma del WAT-101. No es una actualización de firmware. Puede reemplazar la esfera actual.")},confirmButton={TextButton(enabled=connected,onClick={if(dialFile?.let{if(displayMode==0)ble.sendDial(it) else ble.sendZkDial(it,advancedDialId,customDial)}!=true)append("Transferencia no iniciada");dialConfirm=false;dialFile=null}){Text("Transferir")}},dismissButton={TextButton(onClick={dialConfirm=false;dialFile=null}){Text("Cancelar")}})
                             Row {Switch(checked=allowMedia,onCheckedChange={allowMedia=it;FitSession.allowMedia=it});Text("Permitir control multimedia")}
                             Row {Switch(checked=allowCamera,onCheckedChange={allowCamera=it});Text("Abrir cámara del sistema con evento")}
                             OutlinedButton(enabled=connected,onClick={startActivity(android.content.Intent(this@MainActivity,RemoteCameraActivity::class.java))}) {Text("Cámara remota con captura")}
@@ -217,16 +205,16 @@ class MainActivity : ComponentActivity() {
                             val now = System.currentTimeMillis()
                             ble.control(3,true,now/1000,java.util.TimeZone.getDefault().getOffset(now)/1000,if(android.text.format.DateFormat.is24HourFormat(this@MainActivity)) 1 else 2,2)
                         }) { Text("Sincronizar") } }, dismissButton = { TextButton(onClick = { confirmClock = false }) { Text("Cancelar") } })
-                        if (section == 0 || section == 1) {
+                        if (section == 1) {
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
-                                Text("Sueño: $sleep")
-                                Text("Salud: $health")
-                                Text(live)
+                                FitSummary("Sueño",sleep)
+                                FitSummary("Salud",health)
+                                FitSummary("Medición en vivo",live)
                                 Text("Estimaciones del reloj; no son mediciones clínicas", style = MaterialTheme.typography.bodySmall)
                             }
                         }
-                        Text("Consultas de historial (experimentales)")
+                        FitSection("Historial por fecha")
                         val date = selectedDate()
                         Text("Fecha: %04d-%02d-%02d".format(date.get(java.util.Calendar.YEAR), date.get(java.util.Calendar.MONTH)+1, date.get(java.util.Calendar.DAY_OF_MONTH)))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -238,7 +226,7 @@ class MainActivity : ComponentActivity() {
                         OutlinedButton(enabled = connected, onClick = { healthRecords = 0; health = "Consultando"; history(2) }) { Text("Consultar mediciones") }
                         }
                         if (section == 1) {
-                            Text("Deportes",style=MaterialTheme.typography.titleLarge)
+                            FitSection("Deportes y rutas")
                             Text(sportStatus)
                             OutlinedButton(enabled=connected,onClick={ble.query(3)}) {Text("Consultar sesiones del reloj")}
                             Text("Ruta GPS recibida")
@@ -252,6 +240,7 @@ class MainActivity : ComponentActivity() {
                             saved.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                         }
                         if (section == 3) {
+                        FitSection("Privacidad y avisos")
                         Text("Datos almacenados únicamente en este teléfono")
                         Text("Avisos del teléfono (experimental)")
                         Row { Switch(checked=allowAlerts,onCheckedChange={allowAlerts=it;FitSession.allowAlerts=it});Text("Reenviar avisos seleccionados con conexión activa") }
@@ -276,5 +265,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { FitSession.onLog=null;FitSession.onReady=null;FitSession.onPacket=null; if (::store.isInitialized) store.close(); super.onDestroy() }
+    override fun onDestroy() { FitSession.onLog=null;FitSession.onReady=null;FitSession.onPacket=null;FitSession.onSync=null; if (::store.isInitialized) store.close(); super.onDestroy() }
 }

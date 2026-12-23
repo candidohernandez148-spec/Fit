@@ -19,7 +19,7 @@ fun ExtraModules(connected:Boolean, send:(Int,IntArray,String)->Unit) {
     OutlinedButton(onClick={expanded=!expanded}){Text(if(expanded) "Ocultar funciones adicionales" else "Funciones adicionales")}
     if(expanded) {
         Text("Pruebas de protocolo. No equivalen a funciones verificadas. Clima y avisos son manuales; no se leen notificaciones ni llamadas del teléfono.")
-        names.forEachIndexed{i,n->OutlinedButton(enabled=connected,onClick={selected=i;values=defaults[i];message="";error=""}){Text(n)}}
+        names.forEachIndexed{i,n->if(i!=6)OutlinedButton(enabled=connected,onClick={selected=i;values=defaults[i];message="";error=""}){Text(n)}}
         if(selected>=0) {
             Text(names[selected],style=MaterialTheme.typography.titleMedium)
             labels[selected].forEachIndexed{i,n->OutlinedTextField(value=values[i],onValueChange={s->values=values.toMutableList().also{it[i]=s};error=""},label={Text(n)},singleLine=true,modifier=Modifier.fillMaxWidth())}

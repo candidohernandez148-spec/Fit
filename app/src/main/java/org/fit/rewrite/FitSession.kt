@@ -24,6 +24,31 @@ object FitSession {
     private var backoff=5000L
     private val retry=Runnable {if(wanted&&!connected)runCatching{core.start()}.onFailure{scheduleRetry()}}
     private fun scheduleRetry(){main.removeCallbacks(retry);if(wanted){main.postDelayed(retry,backoff);backoff=(backoff*2).coerceAtMost(60000L)}}
+    var syncStatus="Sin sincronizar";private set
+    var onSync:((String)->Unit)?=null
+    private var syncIndex=0
+    private var syncRunning=false
+    private var syncDate=java.util.Calendar.getInstance()
+    private var syncDeadline=0L
+    private fun status(value:String){syncStatus=value;onSync?.invoke(value)}
+    private val syncStep=object:Runnable{override fun run(){
+        if(!wanted||!connected||!syncRunning)return
+        if(android.os.SystemClock.elapsedRealtime()>syncDeadline){syncRunning=false;status("Sincronización incompleta");return}
+        if(!core.idle){main.postDelayed(this,200);return}
+        val y=syncDate.get(java.util.Calendar.YEAR);val m=syncDate.get(java.util.Calendar.MONTH)+1;val d=syncDate.get(java.util.Calendar.DAY_OF_MONTH)
+        when(syncIndex++){
+            0->core.control(0,true)
+            1->core.query(0)
+            2->core.query(1)
+            3->core.history(0,y,m,d)
+            4->core.history(1,y,m,d)
+            5->core.history(2,y,m,d)
+            6->core.query(3)
+            else->{syncRunning=false;status("Consultas finalizadas · "+java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date()));weather.refresh();return}
+        }
+        main.postDelayed(this,400)
+    }}
+    fun synchronize(){if(!connected||syncRunning)return;syncIndex=0;syncDate=java.util.Calendar.getInstance();syncRunning=true;syncDeadline=android.os.SystemClock.elapsedRealtime()+150000;status("Sincronizando…");main.removeCallbacks(syncStep);main.post(syncStep)}
     private val cached=linkedMapOf<Int,ByteArray>()
     fun ensure(context:Context):BleConnection {
         if(::core.isInitialized)return core
@@ -31,7 +56,7 @@ object FitSession {
         store=LocalRecords(app)
         core=BleConnection(app,{onLog?.invoke(it)},{ready->
             connected=ready
-            if(!ready){cached.clear();resetSports();sportActive=false;scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)core.control(0,true)},300)}
+            if(!ready){cached.clear();cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
             onReady?.invoke(ready)
         },{packet->
             val code=packet.firstOrNull()?.toInt()?.and(255)
@@ -55,7 +80,7 @@ object FitSession {
             }
             val d=runCatching{NativeCore.describePacket(packet)}.getOrDefault("")
             if(d.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !d.startsWith("Fin de") && d!="Sin medición disponible") store.add(code?:0,d)
-            if(code in listOf(0x83,0x94,0x9f,0x93,0xe1,0xb3,0x98,0xe4,0x02,0x9b,0xdd))cached[(code?:0)*256+(if(code==2)packet.getOrNull(1)?.toInt()?:0 else 0)]=packet.copyOf()
+            if(code in listOf(0x83,0x94,0x9f,0x93,0xe1,0xb3,0x95,0x96,0x02,0x9b,0xdd))cached[(code?:0)*256+(if(code==2)packet.getOrNull(1)?.toInt()?:0 else 0)]=packet.copyOf()
             if(code==0x99 && allowMedia)PhoneIntegrations.media(app,packet.getOrNull(1)?.toInt()?:-1)
             if(code==0xa2)cameraEvent?.invoke(packet)
             onPacket?.invoke(packet)
@@ -69,5 +94,5 @@ object FitSession {
     fun start(context:Context){ensure(context);wanted=true;main.removeCallbacks(retry);core.start();weather.start()}
     fun resetSports(){sport.reset();routes.reset();sportGeneration++;sportActive=true}
     fun cancelSports(){sport.reset();routes.reset();sportGeneration++;sportActive=false}
-    fun stop(){wanted=false;main.removeCallbacks(retry);cancelSports();if(::core.isInitialized){weather.stop();core.stop()};allowAlerts=false;allowMedia=false;allowCalls=false}
+    fun stop(){wanted=false;main.removeCallbacks(retry);main.removeCallbacks(syncStep);syncRunning=false;cancelSports();if(::core.isInitialized){weather.stop();core.stop()};allowAlerts=false;allowMedia=false;allowCalls=false}
 }

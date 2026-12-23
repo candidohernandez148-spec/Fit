@@ -21,6 +21,7 @@ class WeatherSync(context:Context,private val ble:BleConnection,private val repo
         prefs.edit().putString("lat",lat.toString()).putString("lon",lon.toString()).apply()
         if(running){main.removeCallbacks(tick);main.post(tick)}
     }
+    fun refresh(){if(running){main.removeCallbacks(tick);main.post(tick)}}
     fun start(){if(running)return;running=true;main.post(tick)}
     fun stop(){running=false;generation++;main.removeCallbacks(tick)}
     private fun code(w:Int)=when(w){0->1;1,2->2;3->0;45,48->12;51,53,55,61,80->8;63,81->7;65,82->6;66,67,77->11;71,85->11;73->10;75,86->9;95->4;96,99->5;else->0}
