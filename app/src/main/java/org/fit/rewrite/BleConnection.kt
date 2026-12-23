@@ -146,7 +146,7 @@ class BleConnection(private val context: Context, private val report: (String) -
         }
     }
     fun sendMessage(kind:Int, text:String):Boolean {
-        return enqueueFrames(runCatching { NativeCore.messageFrames(kind,text) }.getOrNull())
+        return enqueueFrames(runCatching { if(dialMode==null) byteArrayOf() else if(dialMode!=0) NativeCore.messageFramesZk(kind,text) else NativeCore.messageFrames(kind,text) }.getOrNull())
     }
     fun sendContacts(text:String):Boolean = enqueueFrames(runCatching { NativeCore.contactFrames(text) }.getOrNull())
     private fun enqueueFrames(packed:ByteArray?):Boolean {
@@ -195,13 +195,13 @@ class BleConnection(private val context: Context, private val report: (String) -
         if (accepted) {
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
-                0x02, 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
+                0x02, 0x23, 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
                 0x98 -> if (dial != null) null else opcode
                 0x9b, 0xe4 -> opcode
                 else -> opcode or 0x80
             }
             if (expectedReply != null) handler.postDelayed(replyTimeout, 15000)
-            report(if (opcode == 0x98 && dial != null) "TX esfera: bloque ${dialIndex+1}" else if (opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
+            report(if (opcode == 0x98 && dial != null) "TX esfera: bloque ${dialIndex+1}" else if (opcode == 0x23 || opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
         else { queryPending = false; report("Consulta rechazada") }
     }
@@ -270,7 +270,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 val hex = runCatching { NativeCore.packetHex(copy) }.getOrElse {
                     copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
                 }
-                report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
+                report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x23,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
                     if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0}

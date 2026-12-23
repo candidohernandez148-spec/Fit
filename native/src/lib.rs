@@ -107,3 +107,15 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_rgb565(env:JNIEnv,_obj:JO
     let p=(||{let n=env.get_array_length(&values).ok()? as usize;if n==0||n>262144{return None;}let mut v=vec![0;n];env.get_int_array_region(&values,0,&mut v).ok()?;Some(protocol::rgb565(&v))})().unwrap_or_default();
     env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_messageFramesZk(mut env:JNIEnv,_obj:JObject,kind:jint,message:jni::objects::JString)->jni::sys::jbyteArray {
+    let data=(|| {
+        let s:String=env.get_string(&message).ok()?.into();
+        let frames=protocol::message_frames_zk(kind,&s)?;
+        let mut out=Vec::new();
+        for p in frames {out.push(p.len() as u8);out.extend(p);}
+        Some(out)
+    })().unwrap_or_default();
+    env.byte_array_from_slice(&data).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

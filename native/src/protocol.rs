@@ -385,3 +385,16 @@ fn audited_formats() {
     assert_eq!(rgb565(&[0xff0000,0x00ff00,0x0000ff]),vec![0xf8,0,0x07,0xe0,0,0x1f]);
     assert_eq!(settings(3,&[0;20]).unwrap().len(),22);
 }
+
+pub fn message_frames_zk(kind:i32,text:&str)->Option<Vec<Vec<u8>>> {
+    let mut frames=message_frames(kind,text)?;
+    for frame in &mut frames {frame[0]=0x23;if frame.len()<20 {frame.push(255);}}
+    Some(frames)
+}
+#[cfg(test)]
+#[test]
+fn zk_message_vectors(){
+    assert_eq!(message_frames_zk(1,"Hola").unwrap(),vec![vec![35,0,1,72,111,108,97,255]]);
+    let p=message_frames_zk(1,"12345678901234567").unwrap();
+    assert_eq!(p[0].len(),20);assert_eq!(p[1],vec![35,1,1,255]);
+}
