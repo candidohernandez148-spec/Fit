@@ -1,4 +1,4 @@
 package org.fit.rewrite
 
-/** Session-scoped delivery hook; no notification access or background collection. */
-object PhoneAlerts { var deliver: ((Int,String)->Boolean)? = null }
+/** Main-thread session hooks; inactive by default and cleared when the activity closes. */
+object PhoneAlerts { var deliver: ((Int,String)->Boolean)? = null; var allowed: ((String)->Boolean)? = null }

@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     private var alarmState by mutableStateOf("Sin configuración recibida")
     private var deviceReply by mutableStateOf("Sin respuesta de configuración")
     private var allowAlerts by mutableStateOf(false)
+    private var alertPackages by mutableStateOf("com.whatsapp")
     private var section by mutableStateOf(0)
     private var confirmClock by mutableStateOf(false)
     private var saved by mutableStateOf(emptyList<String>())
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
         saved = store.recent()
         ble = BleConnection(this, ::append, { connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
         PhoneAlerts.deliver = { kind, text -> if (allowAlerts && connected) ble.sendMessage(kind,text) else false }
+        PhoneAlerts.allowed = { pkg -> allowAlerts && connected && alertPackages.split(",").map { it.trim() }.filter { it.isNotEmpty() }.contains(pkg) }
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
@@ -173,7 +175,10 @@ class MainActivity : ComponentActivity() {
                         Text("Datos almacenados únicamente en este teléfono")
                         Text("Avisos del teléfono (experimental)")
                         Row { Switch(checked=allowAlerts,onCheckedChange={allowAlerts=it});Text("Reenviar avisos seleccionados durante la sesión") }
-                        Text("Solo avisos de Fit de prueba; sin lectura automática de otras aplicaciones.")
+                        Text("Reenvío opcional de título y texto al reloj mientras Fit mantiene la sesión. No se guardan los avisos ni se envían a Internet.")
+                        OutlinedTextField(value=alertPackages,onValueChange={alertPackages=it},label={Text("Paquetes permitidos, separados por coma")},singleLine=true)
+                        OutlinedButton(onClick={startActivity(android.content.Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}) {Text("Autorizar acceso a notificaciones en Android")}
+                        Text("Solo se reenvían paquetes de la lista; si el canal está ocupado se omite el aviso. El código de tipo 1 requiere validación física.")
                         OutlinedButton(enabled=connected && allowAlerts,onClick={PhoneAlerts.deliver?.invoke(1,"Fit: aviso de prueba")}) {Text("Probar aviso")}
                         
                         var clearConfirm by remember { mutableStateOf(false) }
@@ -191,5 +196,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { PhoneAlerts.deliver = null; if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
+    override fun onDestroy() { PhoneAlerts.deliver = null; PhoneAlerts.allowed = null; if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
 }
