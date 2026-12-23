@@ -19,6 +19,78 @@ object FitSession {
     private var lastMediaAt=0L
     private var lastMediaAction=-1
     private var measurementActive=false
+    var measurementKind:Int?=null;private set
+    var measurementStatus="Selecciona una medición";private set
+    var onMeasurement:((Int?,String)->Unit)?=null
+    private var measurementPhase=0 // 0 idle, 1 starting, 2 measuring, 3 stopping
+    private var measurementResult=false
+    private var stopReason=""
+    private var stopDeadline=0L
+    private fun measurementState(kind:Int?,message:String){measurementKind=kind;measurementStatus=message;onMeasurement?.invoke(kind,message)}
+    private fun finishMeasurement(message:String){
+        main.removeCallbacks(measureTimeout);main.removeCallbacks(stopMeasurement)
+        measurementPhase=0;measurementActive=false;measurementState(null,message)
+    }
+    private val measureTimeout=Runnable{if(measurementKind!=null)requestMeasurementStop("Tiempo máximo de medición alcanzado")}
+    private val stopMeasurement=object:Runnable{override fun run(){
+        val kind=measurementKind?:return
+        if(!connected){finishMeasurement("Reloj desconectado");return}
+        if(android.os.SystemClock.elapsedRealtime()>=stopDeadline){finishMeasurement("Detención no confirmada; reconectando");core.stop();return}
+        if(!core.idle){main.postDelayed(this,200);return}
+        if(!core.measure(kind,false)){main.postDelayed(this,400);return}
+        main.postDelayed(this,16000)
+    }}
+    private fun requestMeasurementStop(reason:String){
+        if(measurementKind==null||measurementPhase==3)return
+        main.removeCallbacks(measureTimeout);measurementPhase=3;stopReason=reason
+        measurementState(measurementKind,"$reason · deteniendo sensor…")
+        stopDeadline=android.os.SystemClock.elapsedRealtime()+35000
+        main.removeCallbacks(stopMeasurement);main.post(stopMeasurement)
+    }
+    fun measure(kind:Int,start:Boolean){
+        if(!start){if(measurementKind==kind)requestMeasurementStop("Medición cancelada");return}
+        if(!connected||kind !in 0..2||measurementKind!=null)return
+        if(!core.idle){measurementState(null,"Sincronizando; intenta nuevamente al finalizar");return}
+        measurementPhase=1;measurementActive=true;measurementResult=false
+        measurementState(kind,"Iniciando medición…")
+        if(!core.measure(kind,true)){finishMeasurement("No se pudo iniciar; reintenta");return}
+        main.removeCallbacks(measureTimeout);main.postDelayed(measureTimeout,60000)
+    }
+    fun measurementTransportFailed(){
+        if(measurementKind==null)return
+        if(measurementPhase!=3)requestMeasurementStop("Confirmación no recibida")
+    }
+    private fun measurementPacket(packet:ByteArray){
+        val code=packet.firstOrNull()?.toInt()?.and(255)
+        if(code==0xe0&&packet.size>=3){
+            val kind=packet[1].toInt();val state=packet[2].toInt()
+            if(kind !in 0..2||state !in 0..1)return
+            if(measurementKind==kind){
+                if(state==0){
+                    val message=when(measurementPhase){
+                        1->"El reloj no inició la medición; comprueba batería y colocación"
+                        3->if(measurementResult)"Medición guardada · sensor detenido" else "$stopReason · sensor detenido"
+                        else->"Medición finalizada por el reloj"
+                    }
+                    finishMeasurement(message)
+                }else if(measurementPhase==1){measurementPhase=2;measurementState(kind,"Midiendo…")}
+            }
+        }
+        if(code==0xe1&&measurementPhase in 1..2){
+            val kind=measurementKind?:return
+            val valid=HealthData.parse(packet).any{when(kind){0->it.pulse!=null;1->it.systolic!=null&&it.diastolic!=null;else->it.oxygen!=null}}
+            if(valid){measurementResult=true;requestMeasurementStop("Resultado guardado")}
+        }
+    }
+    private val findStop=Runnable{if(connected)core.control(1,false)}
+    fun findWatch(start:Boolean){
+        main.removeCallbacks(findStop)
+        if(!connected)return
+        core.control(1,start)
+        if(start)main.postDelayed(findStop,15000)
+    }
+    private var clockPending=true
+    private var clockFormat=1
     private val periodic=object:Runnable{override fun run(){if(!wanted)return;if(connected&&!measurementActive)synchronize();main.postDelayed(this,300000)}}
 
     var allowCalls=false
@@ -47,28 +119,30 @@ object FitSession {
         if(!core.idle){main.postDelayed(this,200);return}
         val y=syncDate.get(java.util.Calendar.YEAR);val m=syncDate.get(java.util.Calendar.MONTH)+1;val d=syncDate.get(java.util.Calendar.DAY_OF_MONTH)
         when(syncIndex++){
-            0->core.control(0,true)
-            1->core.query(0)
-            2->core.query(1)
-            3->core.history(0,y,m,d)
-            4->core.history(1,y,m,d)
-            5->core.history(2,y,m,d)
-            6->core.query(3)
+            0->if(clockPending){val now=System.currentTimeMillis();clockPending=false;core.control(3,true,now/1000,java.util.TimeZone.getDefault().getOffset(now)/1000,clockFormat,2)}else core.control(0,true)
+            1->core.control(0,true)
+            2->core.query(0)
+            3->core.query(1)
+            4->core.history(0,y,m,d)
+            5->core.history(1,y,m,d)
+            6->core.history(2,y,m,d)
+            7->core.query(3)
             else->{syncRunning=false;status((if(core.failureCount==initialFailures)"Consultas finalizadas · " else "Sincronización parcial · ")+java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT).format(java.util.Date()));weather.refresh();return}
         }
         main.postDelayed(this,400)
     }}
-    fun synchronize(){if(!connected||syncRunning||measurementActive)return;initialFailures=core.failureCount;syncIndex=0;syncDate=java.util.Calendar.getInstance();syncRunning=true;syncDeadline=android.os.SystemClock.elapsedRealtime()+150000;status("Sincronizando…");main.removeCallbacks(syncStep);main.post(syncStep)}
+    fun synchronize(){if(!connected||syncRunning||measurementActive)return;initialFailures=core.failureCount;syncIndex=if(clockPending)0 else 1;syncDate=java.util.Calendar.getInstance();syncRunning=true;syncDeadline=android.os.SystemClock.elapsedRealtime()+150000;status("Sincronizando…");main.removeCallbacks(syncStep);main.post(syncStep)}
     private val cached=linkedMapOf<Int,ByteArray>()
     fun ensure(context:Context):BleConnection {
         if(::core.isInitialized)return core
         val app=context.applicationContext
         prefs=app.getSharedPreferences("fit_session",Context.MODE_PRIVATE)
         allowMedia=prefs?.getBoolean("media",true)?:true
+        clockFormat=if(android.text.format.DateFormat.is24HourFormat(app))1 else 2
         store=LocalRecords(app)
         core=BleConnection(app,{onLog?.invoke(it)},{ready->
             connected=ready
-            if(!ready){cached.clear();measurementActive=false;cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
+            if(!ready){cached.clear();finishMeasurement("Reloj desconectado");main.removeCallbacks(findStop);clockPending=true;cancelSports();main.removeCallbacks(syncStep);syncRunning=false;status("Sin conexión");scheduleRetry()}else{main.removeCallbacks(retry);backoff=5000L;main.postDelayed({if(wanted&&connected)synchronize()},300)}
             onReady?.invoke(ready)
         },{packet->
             val code=packet.firstOrNull()?.toInt()?.and(255)
@@ -94,7 +168,7 @@ object FitSession {
             val d=runCatching{NativeCore.describePacket(packet)}.getOrDefault("")
             if(d.isNotEmpty() && code in listOf(0x93,0x95,0x96,0xe1,0xb2,0xb3,0x9b,0xdd) && !d.startsWith("Fin de") && d!="Sin medición disponible") store.add(code?:0,d)
             if(code in listOf(0x83,0x94,0x9f,0x93,0xe1,0xb3,0x95,0x96,0x02,0x9b,0xdd))cached[(code?:0)*256+(if(code==2)packet.getOrNull(1)?.toInt()?:0 else 0)]=packet.copyOf()
-            if(code==0xe0&&packet.size>=3&&packet[1].toInt() in 0..2)measurementActive=packet[2].toInt()==1
+            measurementPacket(packet)
             if(code==0x99 && packet.size>=2){
                 val action=packet[1].toInt() and 255
                 if(action in 0..6){
@@ -120,5 +194,5 @@ object FitSession {
     fun start(context:Context){ensure(context);wanted=true;prefs?.edit()?.putBoolean("autoConnect",true)?.apply();main.removeCallbacks(retry);main.removeCallbacks(periodic);main.postDelayed(periodic,300000);core.start();weather.start()}
     fun resetSports(){sport.reset();routes.reset();sportGeneration++;sportActive=true}
     fun cancelSports(){sport.reset();routes.reset();sportGeneration++;sportActive=false}
-    fun stop(){wanted=false;prefs?.edit()?.putBoolean("autoConnect",false)?.apply();main.removeCallbacks(periodic);main.removeCallbacks(retry);main.removeCallbacks(syncStep);syncRunning=false;cancelSports();if(::core.isInitialized){weather.stop();core.stop()};allowAlerts=false;allowCalls=false}
+    fun stop(){wanted=false;prefs?.edit()?.putBoolean("autoConnect",false)?.apply();main.removeCallbacks(periodic);main.removeCallbacks(retry);main.removeCallbacks(syncStep);syncRunning=false;main.removeCallbacks(findStop);finishMeasurement("Reloj desconectado");cancelSports();if(::core.isInitialized){weather.stop();core.stop()};allowAlerts=false;allowCalls=false}
 }

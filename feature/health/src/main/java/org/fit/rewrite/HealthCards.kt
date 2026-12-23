@@ -12,7 +12,9 @@ import androidx.compose.ui.unit.dp
 @Composable fun HealthCards(store:LocalRecords,revision:Int,connected:Boolean,active:Int?,status:String,measure:(Int,Boolean)->Unit){
     val readings=remember(store,revision){HealthData.recent(store.readableDatabase)}
     FitSection("Mediciones del reloj")
-    Text(status,style=MaterialTheme.typography.bodySmall)
+    Text(status,style=MaterialTheme.typography.bodyMedium)
+    if(active!=null)LinearProgressIndicator(Modifier.fillMaxWidth())
+    Text("Una lectura válida finaliza la medición automáticamente. Tiempo máximo: 60 segundos antes de solicitar la detención.",style=MaterialTheme.typography.bodySmall)
     for(kind in 0..2){
         val name=listOf("Frecuencia cardíaca","Presión arterial","Oxígeno en sangre")[kind]
         val unit=listOf("BPM","mmHg","%")[kind]
@@ -34,7 +36,7 @@ import androidx.compose.ui.unit.dp
                     }
                     if(kind==1)Text("Tendencia sistólica",style=MaterialTheme.typography.labelSmall)
                 }
-                Button(enabled=connected&&(active==null||active==kind),onClick={measure(kind,active!=kind)},modifier=Modifier.fillMaxWidth()){Text(if(active==kind)"Detener medición" else "Iniciar medición")}
+                Button(enabled=connected&&(active==null||active==kind)&&!status.contains("deteniendo sensor"),onClick={measure(kind,active!=kind)},modifier=Modifier.fillMaxWidth()){Text(if(active==kind)"Detener medición" else "Iniciar medición")}
             }
         }
     }

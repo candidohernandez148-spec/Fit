@@ -144,14 +144,14 @@ class MainActivity : ComponentActivity() {
             0x9b -> if (decoded.isNotEmpty()) sportStatus = if(decoded.startsWith("Fin de")) "Sin sesiones nuevas o consulta finalizada" else decoded
             0x83 -> {if(decoded.isNotEmpty()) capabilities=decoded}
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0xe0 -> if(packet.size>=3&&packet[1].toInt() in 0..2){activeMeasure=if(packet[2].toInt()==1)packet[1].toInt() else null;measureStatus=if(activeMeasure!=null)"Medición confirmada por el reloj" else "Detención confirmada por el reloj"}
+            0xe0 -> if(decoded.isNotEmpty())deviceReply=decoded
             0x85, 0x90, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
             0x95 -> if (decoded == "Fin de historial de sueño") sleep = if (sleepRecords == 0) "Sin registros recibidos" else "$sleepRecords paquetes recibidos; consultar registros locales" else { sleepRecords++; sleep = "$sleepRecords paquetes recibidos" }
             0x96 -> if (decoded == "Fin de historial de salud") health = if (healthRecords == 0) "Sin registros recibidos" else "$healthRecords paquetes recibidos; consultar registros locales" else { healthRecords++; health = "$healthRecords paquetes recibidos" }
-            0xe1 -> if (decoded.isNotEmpty()) live = decoded
+            0xe1 -> if (decoded.isNotEmpty() && decoded!="Sin medición disponible") live = decoded
         }
     }
     private fun history(kind: Int) {
@@ -176,6 +176,8 @@ class MainActivity : ComponentActivity() {
         ble = FitSession.ensure(applicationContext)
         FitSession.onLog=::append
         FitSession.onSync={syncStatus=it}
+        FitSession.onMeasurement={kind,status->activeMeasure=kind;measureStatus=status}
+        activeMeasure=FitSession.measurementKind;measureStatus=FitSession.measurementStatus
         syncStatus=FitSession.syncStatus
         FitSession.onPacket=::receive
         FitSession.onReady={ connected = it; if(!it){sleepRecords=0;healthRecords=0;activeMeasure=null;measureStatus="Reloj desconectado"}; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }
@@ -240,8 +242,8 @@ class MainActivity : ComponentActivity() {
                             ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
                             OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }
                             OutlinedButton(enabled = connected, onClick = { confirmClock = true }) { Text("Sincronizar fecha y hora") }
-                            OutlinedButton(enabled = connected, onClick = { ble.control(1, true) }) { Text("Buscar reloj") }
-                            OutlinedButton(enabled = connected, onClick = { ble.control(1, false) }) { Text("Detener búsqueda") }
+                            OutlinedButton(enabled = connected, onClick = { FitSession.findWatch(true) }) { Text("Buscar reloj") }
+                            OutlinedButton(enabled = connected, onClick = { FitSession.findWatch(false) }) { Text("Detener búsqueda") }
                             OutlinedButton(enabled = connected, onClick = { ble.control(2, true) }) { Text("Activar pasos en vivo") }
                             OutlinedButton(enabled = connected, onClick = { ble.control(2, false) }) { Text("Desactivar pasos en vivo") }
                         }
@@ -252,7 +254,7 @@ class MainActivity : ComponentActivity() {
                         }) { Text("Sincronizar") } }, dismissButton = { TextButton(onClick = { confirmClock = false }) { Text("Cancelar") } })
                         if (section == 1) {
                         HealthCards(store,historyRevision,connected,activeMeasure,measureStatus){kind,start->
-                            if(ble.measure(kind,start)){activeMeasure=if(start)kind else null;measureStatus=if(start)"Solicitud de medición enviada; esperando datos" else "Solicitud de detención enviada"}else measureStatus="Canal ocupado; reintenta al terminar la sincronización"
+                            FitSession.measure(kind,start)
                         }
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(16.dp)) {
@@ -299,5 +301,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { FitSession.onLog=null;FitSession.onReady=null;FitSession.onPacket=null;FitSession.onSync=null; if (::store.isInitialized) store.close(); super.onDestroy() }
+    override fun onDestroy() { FitSession.onLog=null;FitSession.onReady=null;FitSession.onPacket=null;FitSession.onSync=null;FitSession.onMeasurement=null; if (::store.isInitialized) store.close(); super.onDestroy() }
 }
