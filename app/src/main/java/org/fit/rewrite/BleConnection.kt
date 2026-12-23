@@ -19,6 +19,9 @@ class BleConnection(private val context: Context, private val report: (String) -
     private var pending: BluetoothGattCharacteristic? = null
     private var subscribed = 0
     private var dataReady = false
+    private val outgoing = ArrayDeque<ByteArray>()
+    private var batchActive = false
+    private val nextFrame = Runnable { pumpFrames() }
     private var queryPending = false
     private var expectedReply: Int? = null
     private var lastHistory: ByteArray? = null
@@ -55,6 +58,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     fun stop() {
         handler.removeCallbacks(replyTimeout)
+        handler.removeCallbacks(nextFrame); outgoing.clear(); batchActive = false
         expectedReply = null; lastHistory = null; lastHistoryAt = 0L
         onReady(false)
         handler.removeCallbacks(timeout)
@@ -98,9 +102,29 @@ class BleConnection(private val context: Context, private val report: (String) -
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
     fun extra(kind: Int, values: IntArray, message: String = "") = send(runCatching { NativeCore.extraPacket(kind, values, message) }.getOrNull())
-    private fun send(packet: ByteArray?) {
+    fun sendMessage(kind:Int, text:String):Boolean {
+        if (!dataReady || queryPending || expectedReply != null || batchActive || pending != null || queue.isNotEmpty()) return false
+        val packed=runCatching { NativeCore.messageFrames(kind,text) }.getOrNull() ?: return false
+        if(packed.isEmpty()) return false
+        val frames=ArrayDeque<ByteArray>()
+        var i=0
+        while(i<packed.size) {
+            val n=packed[i++].toInt() and 255
+            if(n !in 3..20 || i+n>packed.size) return false
+            frames.add(packed.copyOfRange(i,i+n));i+=n
+        }
+        outgoing.addAll(frames);batchActive=true;pumpFrames();return true
+    }
+    private fun pumpFrames() {
+        if(!batchActive) return
+        val p=outgoing.pollFirst()
+        if(p==null) { batchActive=false;report("Envío de aviso finalizado localmente; recepción no confirmada");return }
+        send(p,true)
+        if(!queryPending) { outgoing.clear();batchActive=false;report("Envío interrumpido") }
+    }
+    private fun send(packet: ByteArray?, fromBatch:Boolean=false) {
         val g = gatt
-        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null) {
+        if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || expectedReply != null || (batchActive && !fromBatch)) {
             report("Canal de datos no listo u operación en curso"); return
         }
         if (packet == null || packet.isEmpty() || packet.size > mtu - 3) { report("Comando no disponible"); return }
@@ -141,6 +165,7 @@ class BleConnection(private val context: Context, private val report: (String) -
                 handler.removeCallbacks(timeout)
                 if (status != BluetoothGatt.GATT_SUCCESS) { expectedReply = null; handler.removeCallbacks(replyTimeout) }
                 report("Escritura local: $status; no confirma respuesta del reloj")
+                if(batchActive) { if(status==BluetoothGatt.GATT_SUCCESS) handler.postDelayed(nextFrame,100) else {outgoing.clear();batchActive=false} }
             }
         }
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {

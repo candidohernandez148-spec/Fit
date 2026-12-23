@@ -66,3 +66,15 @@ pub extern "system" fn Java_org_fit_rewrite_NativeCore_extraPacket(mut env: JNIE
     })().unwrap_or_default();
     env.byte_array_from_slice(&p).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_fit_rewrite_NativeCore_messageFrames(mut env:JNIEnv,_obj:JObject,kind:jint,message:jni::objects::JString)->jni::sys::jbyteArray {
+    let data=(|| {
+        let s:String=env.get_string(&message).ok()?.into();
+        let frames=protocol::message_frames(kind,&s)?;
+        let mut out=Vec::new();
+        for p in frames {out.push(p.len() as u8);out.extend(p);}
+        Some(out)
+    })().unwrap_or_default();
+    env.byte_array_from_slice(&data).map(|a|a.into_raw()).unwrap_or(std::ptr::null_mut())
+}

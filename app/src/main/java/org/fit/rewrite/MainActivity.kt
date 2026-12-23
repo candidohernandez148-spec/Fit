@@ -25,6 +25,7 @@ object NativeCore {
     external fun controlPacket(kind: Int, enabled: Boolean, epoch: Long, offset: Int, format: Int, lang: Int): ByteArray
     external fun settingsPacket(kind: Int, values: IntArray): ByteArray
     external fun extraPacket(kind: Int, values: IntArray, message: String): ByteArray
+    external fun messageFrames(kind:Int, message:String):ByteArray
     external fun historyPacket(kind: Int, year: Int, month: Int, day: Int): ByteArray
 }
 class MainActivity : ComponentActivity() {
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
     private var capabilities by mutableStateOf("Consulta las capacidades del reloj")
     private var alarmState by mutableStateOf("Sin configuración recibida")
     private var deviceReply by mutableStateOf("Sin respuesta de configuración")
+    private var allowAlerts by mutableStateOf(false)
     private var section by mutableStateOf(0)
     private var confirmClock by mutableStateOf(false)
     private var saved by mutableStateOf(emptyList<String>())
@@ -59,7 +61,7 @@ class MainActivity : ComponentActivity() {
         when (packet.firstOrNull()?.toInt()?.and(255)) {
             0x83 -> if (decoded.isNotEmpty()) capabilities = decoded
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0x85, 0xe0, 0x5e, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
+            0x85, 0xe0, 0xa2, 0xe4, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
@@ -87,6 +89,7 @@ class MainActivity : ComponentActivity() {
         store = LocalRecords(this)
         saved = store.recent()
         ble = BleConnection(this, ::append, { connected = it; if (!it) { capabilities = "Consulta las capacidades del reloj"; alarmState = "Sin configuración recibida"; deviceReply = "Sin respuesta de configuración"; battery = "—"; version = "—"; activity = "Sin datos"; sleep = "Sin consultar"; health = "Sin consultar"; live = "Sin medición disponible" } }, ::receive)
+        PhoneAlerts.deliver = { kind, text -> if (allowAlerts && connected) ble.sendMessage(kind,text) else false }
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current
@@ -127,7 +130,7 @@ class MainActivity : ComponentActivity() {
                             Text(capabilities)
                             Text(alarmState)
                             WatchSettings(connected) { kind, values -> ble.settings(kind, values) }
-                            ExtraModules(connected) { kind, values, message -> ble.extra(kind, values, message) }
+                            ExtraModules(connected) { kind, values, message -> if(kind==7) { if(!ble.sendMessage(values[0],message)) append("Aviso no enviado: canal ocupado") } else ble.extra(kind, values, message) }
                             OutlinedButton(enabled = connected, onClick = { ble.control(0, true) }) { Text("Consultar capacidades") }
                             OutlinedButton(enabled = connected, onClick = { confirmClock = true }) { Text("Sincronizar fecha y hora") }
                             OutlinedButton(enabled = connected, onClick = { ble.control(1, true) }) { Text("Buscar reloj") }
@@ -168,6 +171,11 @@ class MainActivity : ComponentActivity() {
                         }
                         if (section == 3) {
                         Text("Datos almacenados únicamente en este teléfono")
+                        Text("Avisos del teléfono (experimental)")
+                        Row { Switch(checked=allowAlerts,onCheckedChange={allowAlerts=it});Text("Reenviar avisos seleccionados durante la sesión") }
+                        Text("Solo avisos de Fit de prueba; sin lectura automática de otras aplicaciones.")
+                        OutlinedButton(enabled=connected && allowAlerts,onClick={PhoneAlerts.deliver?.invoke(1,"Fit: aviso de prueba")}) {Text("Probar aviso")}
+                        
                         var clearConfirm by remember { mutableStateOf(false) }
                         OutlinedButton(onClick = { clearConfirm = true }) { Text("Eliminar registros locales") }
                         if (clearConfirm) AlertDialog(onDismissRequest = { clearConfirm = false }, title = { Text("Eliminar registros") }, text = { Text("Se borrarán los registros guardados en este teléfono.") }, confirmButton = { TextButton(onClick = { store.clear(); saved = emptyList(); clearConfirm = false }) { Text("Eliminar") } }, dismissButton = { TextButton(onClick = { clearConfirm = false }) { Text("Cancelar") } })
@@ -183,5 +191,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
+    override fun onDestroy() { PhoneAlerts.deliver = null; if (::ble.isInitialized) runCatching { ble.stop() }; if (::store.isInitialized) store.close(); super.onDestroy() }
 }

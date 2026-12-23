@@ -23,11 +23,11 @@ fun ExtraModules(connected:Boolean, send:(Int,IntArray,String)->Unit) {
         if(selected>=0) {
             Text(names[selected],style=MaterialTheme.typography.titleMedium)
             labels[selected].forEachIndexed{i,n->OutlinedTextField(value=values[i],onValueChange={s->values=values.toMutableList().also{it[i]=s};error=""},label={Text(n)},singleLine=true,modifier=Modifier.fillMaxWidth())}
-            if(selected==7) OutlinedTextField(value=message,onValueChange={message=it;error=""},label={Text("Texto: máximo 16 bytes UTF-8")},singleLine=true)
+            if(selected==7) OutlinedTextField(value=message,onValueChange={message=it;error=""},label={Text("Texto: máximo 255 bytes UTF-8")},singleLine=true)
             if(error.isNotEmpty()) Text(error,color=MaterialTheme.colorScheme.error)
             Button(enabled=connected,onClick={
                 val v=values.mapNotNull{it.toIntOrNull()}
-                if(v.size!=values.size || runCatching{NativeCore.extraPacket(selected,v.toIntArray(),message).isEmpty()}.getOrDefault(true)) error="Parámetros inválidos" else confirm=true
+                if(v.size!=values.size || runCatching{if(selected==7) NativeCore.messageFrames(v.firstOrNull()?:-1,message).isEmpty() else NativeCore.extraPacket(selected,v.toIntArray(),message).isEmpty()}.getOrDefault(true)) error="Parámetros inválidos" else confirm=true
             }){Text("Revisar")}
             TextButton(onClick={selected=-1}){Text("Cancelar")}
             if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(names[selected])},text={Text("Enviar comando experimental al reloj. "+if(selected==1) "Solo activa el modo remoto, no captura fotografías." else if(selected==6) "Solo consulta: no modifica esferas." else "Comprueba el resultado en el dispositivo.")},confirmButton={TextButton(enabled=connected,onClick={send(selected,values.map{it.toInt()}.toIntArray(),message);confirm=false;selected=-1}){Text("Enviar")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancelar")}})

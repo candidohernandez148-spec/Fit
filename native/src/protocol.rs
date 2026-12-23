@@ -7,7 +7,7 @@ pub fn describe(p: &[u8]) -> String {
     match p.first().copied() {
         Some(0x85) if p.len()==2 => format!("Acuse clima: estado {}",p[1]),
         Some(0xe0) if p.len()>=3 => format!("Estado medición: tipo {}, valor {}",p[1],p[2]),
-        Some(0x5e) if p.len()>=2 => "Evento de cámara recibido".into(),
+        Some(0xa2) if p.len()>=2 => "Evento de cámara recibido".into(),
         Some(0xe4) => format!("Respuesta de esfera: {} bytes",p.len()),
         Some(0x81) if p.len() >= 2 => format!("Acuse de hora: estado {}",p[1]),
         Some(0xd1) if p.len() >= 2 && p[1] <= 1 => format!("Búsqueda: {}",if p[1]==1 {"activada"} else {"desactivada"}),
@@ -213,4 +213,26 @@ fn extra_packets() {
     assert_eq!(extra(6,&[],""),Some(vec![0xe4,0x56,1,0]));
     assert_eq!(extra(7,&[1],"Hola"),Some(vec![0x73,0,1,72,111,108,97]));
     assert!(extra(7,&[1],"12345678901234567").is_none());
+}
+
+pub fn message_frames(kind:i32,text:&str)->Option<Vec<Vec<u8>>> {
+    if !(0..=255).contains(&kind) || text.is_empty() || text=="null" || text.len()>255 {return None;}
+    let bytes=text.as_bytes();
+    let mut frames=Vec::new();
+    for i in 0..=bytes.len()/17 {
+        let mut frame=vec![0x73,i as u8,kind as u8];
+        frame.extend(&bytes[i*17..bytes.len().min((i+1)*17)]);
+        frames.push(frame);
+    }
+    Some(frames)
+}
+#[cfg(test)]
+#[test]
+fn message_fragmentation() {
+    let p=message_frames(1,"12345678901234567").unwrap();
+    assert_eq!(p[0].len(),20);assert_eq!(p[1],vec![0x73,1,1]);
+    let p=message_frames(2,"áéíóúabcdefghijk").unwrap();
+    let joined=p.iter().flat_map(|v|v[3..].iter().copied()).collect::<Vec<_>>();
+    assert_eq!(joined,"áéíóúabcdefghijk".as_bytes());
+    assert!(message_frames(256,"hello").is_none());
 }
