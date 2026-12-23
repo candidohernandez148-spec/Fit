@@ -25,13 +25,22 @@ class BleConnection(private val context: Context, private val report: (String) -
     var displayHeight:Int = 0; private set
     private val outgoing = ArrayDeque<ByteArray>()
     private var batchActive = false
-    val idle:Boolean get()=dataReady && !queryPending && expectedReply==null && !batchActive && pending==null && queue.isEmpty()
+    val idle:Boolean get()=dataReady && !queryPending && expectedReply==null && !batchActive && pending==null && queue.isEmpty() && commands.isEmpty() && retryPacket==null
     private val nextFrame = Runnable { pumpFrames() }
     private var queryPending = false
     private var expectedReply: Int? = null
+    private var expectedMeasure:Pair<Int,Int>?=null
+    private var syncFailures=0
+    val failureCount:Int get()=syncFailures
+    private val commands=ArrayDeque<ByteArray>()
+    private var retryPacket:ByteArray?=null
+    private var retryCount=0
+    private val drain=Runnable { drainCommands() }
+    private fun drainCommands(){if(!dataReady||queryPending||expectedReply!=null||batchActive||retryPacket!=null)return;val p=commands.pollFirst()?:return;send(p,queued=true)}
+    private fun scheduleDrain(){handler.removeCallbacks(drain);handler.postDelayed(drain,100)}
     private var lastHistory: ByteArray? = null
     private var lastHistoryAt = 0L
-    private val replyTimeout = Runnable { if(expectedReply==0x9b)FitSession.cancelSports();expectedReply = null; report("Sin respuesta final del reloj; puedes reintentar") }
+    private val replyTimeout = Runnable { if(expectedReply==0x9b)FitSession.cancelSports();expectedReply = null;expectedMeasure=null;syncFailures++; report("Sin respuesta final del reloj; puedes reintentar");scheduleDrain() }
     private var mtu = 23
     private val timeout = Runnable { report("Tiempo de espera agotado"); stop() }
     private val scanCallback = object : ScanCallback() {
@@ -62,6 +71,7 @@ class BleConnection(private val context: Context, private val report: (String) -
     }
     fun stop() {
         handler.removeCallbacks(replyTimeout)
+        handler.removeCallbacks(drain);commands.clear();retryPacket=null;retryCount=0;expectedMeasure=null
         handler.removeCallbacks(nextFrame); outgoing.clear(); batchActive = false
         deviceMode=null;dialMode=null;displayWidth=0;displayHeight=0
         expectedReply = null; lastHistory = null; lastHistoryAt = 0L
@@ -102,7 +112,7 @@ class BleConnection(private val context: Context, private val report: (String) -
             pending = null; report("Escritura CCCD rechazada: ${c.uuid}"); next(g)
         }
     }
-    fun query(kind: Int) { if(kind !in listOf(0,1,3))return; if(kind==3 && dataReady && !queryPending && expectedReply==null && !batchActive) FitSession.resetSports();send(runCatching { NativeCore.queryPacket(kind) }.getOrNull()) }
+    fun query(kind: Int) { if(kind !in listOf(0,1,3))return; send(runCatching { NativeCore.queryPacket(kind) }.getOrNull()) }
     fun history(kind: Int, year: Int, month: Int, day: Int) = send(runCatching { NativeCore.historyPacket(kind, year, month, day) }.getOrNull())
     fun control(kind: Int, enabled: Boolean, epoch: Long = 0, offset: Int = 0, format: Int = 1, lang: Int = 2) = send(runCatching { NativeCore.controlPacket(kind, enabled, epoch, offset, format, lang) }.getOrNull())
     fun settings(kind: Int, values: IntArray) = send(runCatching { NativeCore.settingsPacket(kind, values) }.getOrNull())
@@ -133,14 +143,19 @@ class BleConnection(private val context: Context, private val report: (String) -
     private fun pumpFrames() {
         if(!batchActive) return
         val p=outgoing.pollFirst()
-        if(p==null) { batchActive=false;report("Transmisión de paquetes finalizada localmente; recepción no confirmada");return }
+        if(p==null) { batchActive=false;report("Transmisión de paquetes finalizada localmente; recepción no confirmada");scheduleDrain();return }
         send(p,true)
-        if(!queryPending) { outgoing.clear();batchActive=false;report("Envío interrumpido") }
+        if(!queryPending) { outgoing.clear();batchActive=false;report("Envío interrumpido");scheduleDrain() }
     }
     fun continueGps(packet:ByteArray){
         if(expectedReply==0x9b && packet.size==9 && packet[0].toInt()==0x18)send(packet,gpsContinuation=true)
     }
-    private fun send(packet: ByteArray?, fromBatch:Boolean=false,gpsContinuation:Boolean=false) {
+    private fun send(packet: ByteArray?, fromBatch:Boolean=false,gpsContinuation:Boolean=false,queued:Boolean=false) {
+        if(!fromBatch&&!gpsContinuation&&!queued&&dataReady&&packet!=null&&packet.isNotEmpty()&&(!idle)){
+            if(commands.size>=32){report("Cola BLE llena");return}
+            if(commands.none{it.contentEquals(packet)})commands.add(packet.copyOf())
+            scheduleDrain();return
+        }
         val g = gatt
         if (g == null || !dataReady || pending != null || queue.isNotEmpty() || queryPending || (expectedReply != null && !gpsContinuation) || ((batchActive) && !fromBatch)) {
             report("Canal de datos no listo u operación en curso"); return
@@ -151,32 +166,41 @@ class BleConnection(private val context: Context, private val report: (String) -
         if(opcode in listOf(0xe4,0x98))return
         val isHistory = opcode in listOf(0x13, 0x15, 0x16)
         val now = android.os.SystemClock.elapsedRealtime()
-        if (isHistory && lastHistory?.contentEquals(packet) == true && now - lastHistoryAt < 5000) { report("Consulta repetida; espera cinco segundos"); return }
+        if (isHistory && lastHistory?.contentEquals(packet) == true && now - lastHistoryAt < 5000) { report("Consulta repetida reciente"); scheduleDrain();return }
         val c = g.getService(Wat101Profile.data.service)?.getCharacteristic(Wat101Profile.data.write)
         if (c == null) { report("FC20 no disponible"); return }
         queryPending = true
-        val accepted = if (Build.VERSION.SDK_INT >= 33) {
-            g.writeCharacteristic(c, packet, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE) == BluetoothStatusCodes.SUCCESS
+        val result = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(c, packet, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
         } else {
             @Suppress("DEPRECATION")
             c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             @Suppress("DEPRECATION")
             c.value = packet
             @Suppress("DEPRECATION")
-            g.writeCharacteristic(c)
+            if(g.writeCharacteristic(c))0 else -1
         }
-        if (accepted) {
+        if (result==BluetoothStatusCodes.SUCCESS) {
+            retryPacket=null;retryCount=0
+            if(opcode==0x9b)FitSession.resetSports()
+            expectedMeasure=if(opcode==0x60&&packet.size>=3)Pair(packet[1].toInt(),packet[2].toInt())else null
             if (isHistory) { lastHistory = packet.copyOf(); lastHistoryAt = now }
             expectedReply = when(opcode) {
                 0x18 -> if(gpsContinuation)0x9b else null
-                0x02, 0x23, 0x52, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
+                0x02, 0x23, 0x55, 0x73, 0x9a, 0x11, 0xb0 -> null // no confirmed direct acknowledgement
                 0x9b -> opcode
                 else -> opcode or 0x80
             }
             if (expectedReply != null) {handler.removeCallbacks(replyTimeout);handler.postDelayed(replyTimeout, 15000)}
             report(if (opcode == 0x23 || opcode == 0x73 || opcode == 0x9a) "TX datos privados: contenido omitido" else "TX consulta: " + NativeCore.packetHex(packet)); arm()
         }
-        else { queryPending = false; if(opcode==0x9b)FitSession.cancelSports();report("Consulta rechazada") }
+        else {
+            queryPending=false;report("Escritura BLE rechazada: código $result")
+            if(!fromBatch&&!gpsContinuation&&result==BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY&&retryCount<3){
+                retryCount++;retryPacket=packet.copyOf();val delay=250L shl (retryCount-1)
+                handler.postDelayed({val retry=retryPacket;if(gatt===g&&retry!=null){retryPacket=null;send(retry,queued=true)}},delay)
+            }else{retryPacket=null;retryCount=0;syncFailures++;if(opcode==0x9b)FitSession.cancelSports();scheduleDrain();if(result!=BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY&&!fromBatch&&!gpsContinuation)stop()}
+        }
     }
     private val callback = object : BluetoothGattCallback() {
         override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
@@ -184,9 +208,9 @@ class BleConnection(private val context: Context, private val report: (String) -
                 if (gatt !== g || !queryPending || c.uuid != Wat101Profile.data.write) return@post
                 queryPending = false
                 handler.removeCallbacks(timeout)
-                if (status != BluetoothGatt.GATT_SUCCESS) { expectedReply = null; handler.removeCallbacks(replyTimeout) }
+                if (status != BluetoothGatt.GATT_SUCCESS) { expectedReply = null;expectedMeasure=null;syncFailures++; handler.removeCallbacks(replyTimeout) }
                 report("Escritura local: $status; no confirma respuesta del reloj")
-                if(batchActive) { if(status==BluetoothGatt.GATT_SUCCESS) handler.postDelayed(nextFrame,100) else {outgoing.clear();batchActive=false} }
+                if(batchActive) { if(status==BluetoothGatt.GATT_SUCCESS) handler.postDelayed(nextFrame,100) else {outgoing.clear();batchActive=false;scheduleDrain()} }else scheduleDrain()
             }
         }
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
@@ -243,19 +267,21 @@ class BleConnection(private val context: Context, private val report: (String) -
                     copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
                 }
                 report(if(copy.firstOrNull()?.toInt()?.and(255) in listOf(0x9a,0x23,0x73,0xdd)) "RX datos privados: contenido omitido" else "RX ${c.uuid}: $hex")
+                if(c.uuid==Wat101Profile.jl.notify&&copy.size==2&&copy[0].toInt().and(255)==0x99&&copy[1].toInt() in 0..6){report("Evento musical candidato en AE02");onPacket(copy)}
                 if (c.uuid == Wat101Profile.data.notify) {
                     val code = copy.firstOrNull()?.toInt()?.and(255)
                     if(code==0x83 && copy.size>=10){deviceMode=copy[2].toInt() and 255;dialMode=copy.getOrNull(12)?.toInt()?.and(255)?:0}
                     if(code==0x98 && copy.size>=9 && copy[1].toInt()==0x55){displayWidth=((copy[3].toInt() and 255) shl 8)+(copy[4].toInt() and 255);displayHeight=((copy[5].toInt() and 255) shl 8)+(copy[6].toInt() and 255)}
                     if (code != null && code == expectedReply) {
                         val terminal = when(code) {
+                            0xe0 -> copy.size>=3 && expectedMeasure==Pair(copy[1].toInt(),copy[2].toInt())
                             0x9b -> copy.size >= 4 && copy.sliceArray(1..3).all { it.toInt() == -1 }
                             0x93 -> copy.size >= 15 && (copy[4].toInt() and 255) == 255
                             0x95, 0x96 -> copy.size >= (if(code==0x95) 15 else 19) && (copy[1].toInt() and 255) == 255 && (copy[2].toInt() and 255) == 255
                             else -> true
                         }
                         handler.removeCallbacks(replyTimeout)
-                        if (terminal) expectedReply = null else handler.postDelayed(replyTimeout, 15000)
+                        if (terminal) {expectedReply = null;expectedMeasure=null;scheduleDrain()} else handler.postDelayed(replyTimeout, 15000)
                     }
                     onPacket(copy)
                     runCatching { if(code==0xdd) "Puntos GPS recibidos (privados)" else NativeCore.describePacket(copy) }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { report("Interpretación candidata: $it") }

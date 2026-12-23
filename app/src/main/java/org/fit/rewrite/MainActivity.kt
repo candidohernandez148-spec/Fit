@@ -144,7 +144,8 @@ class MainActivity : ComponentActivity() {
             0x9b -> if (decoded.isNotEmpty()) sportStatus = if(decoded.startsWith("Fin de")) "Sin sesiones nuevas o consulta finalizada" else decoded
             0x83 -> {if(decoded.isNotEmpty()) capabilities=decoded}
             0x02 -> if (packet.getOrNull(1)?.toInt() == 3) alarmState = decoded
-            0x85, 0x90, 0xe0, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
+            0xe0 -> if(packet.size>=3&&packet[1].toInt() in 0..2){activeMeasure=if(packet[2].toInt()==1)packet[1].toInt() else null;measureStatus=if(activeMeasure!=null)"Medición confirmada por el reloj" else "Detención confirmada por el reloj"}
+            0x85, 0x90, 0x81, 0xd1, 0xb1 -> if (decoded.isNotEmpty()) deviceReply = decoded
             0x94 -> if (decoded.isNotEmpty()) battery = decoded.removePrefix("Batería: ")
             0x9f -> if (decoded.isNotEmpty()) version = decoded.removePrefix("Versión: ")
             0x93, 0xb2, 0xb3 -> if (decoded.isNotEmpty()) activity = decoded
@@ -183,6 +184,7 @@ class MainActivity : ComponentActivity() {
         weatherStatus=FitSession.weather.status
         allowAlerts=FitSession.allowAlerts;alertPackages=FitSession.alertPackages
         allowMedia=FitSession.allowMedia;allowCalls=FitSession.allowCalls
+        if(!connected&&FitSession.autoConnectEnabled()&&permissions().all{checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED})connect()
         val ready = runCatching { NativeCore.packetHex(byteArrayOf(0, 127)) == "00 7F" }.getOrDefault(false)
         setContent {
             val clipboard = LocalClipboardManager.current

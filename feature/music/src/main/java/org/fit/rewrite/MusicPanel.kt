@@ -23,10 +23,7 @@ import kotlinx.coroutines.delay
 
 private data class MusicState(val title:String,val artist:String,val playing:Boolean?,val route:String,val devices:List<String>,val watchAudio:Boolean,val access:Boolean,val volume:Int,val max:Int)
 private object MusicControl {
-    fun controller(c:Context):MediaController?=runCatching{
-        val sessions=c.getSystemService(MediaSessionManager::class.java).getActiveSessions(ComponentName(c,FitNotificationListener::class.java))
-        sessions.firstOrNull{it.playbackState?.state==PlaybackState.STATE_PLAYING}?:sessions.firstOrNull()
-    }.getOrNull()
+    fun controller(c:Context)=PhoneIntegrations.controller(c)
     fun state(c:Context):MusicState{
         val a=c.getSystemService(AudioManager::class.java)
         val media=controller(c);val metadata=media?.metadata
@@ -37,18 +34,7 @@ private object MusicControl {
         val access=runCatching{c.getSystemService(MediaSessionManager::class.java).getActiveSessions(ComponentName(c,FitNotificationListener::class.java));true}.getOrDefault(false)
         return MusicState(metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?:"Sin canción identificada",metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty(),media?.playbackState?.let{it.state==PlaybackState.STATE_PLAYING},route?:"Salida no identificada",bluetooth.map{it.productName.toString()}.distinct(),watch,access,a.getStreamVolume(AudioManager.STREAM_MUSIC),a.getStreamMaxVolume(AudioManager.STREAM_MUSIC))
     }
-    fun action(c:Context,kind:Int){
-        val controller=controller(c)
-        if(controller==null){PhoneIntegrations.media(c,kind);return}
-        runCatching{when(kind){
-            0->controller.transportControls.pause()
-            1->if(controller.playbackState?.state==PlaybackState.STATE_PLAYING)controller.transportControls.pause()else controller.transportControls.play()
-            2->controller.transportControls.play()
-            3->controller.transportControls.skipToPrevious()
-            4->controller.transportControls.skipToNext()
-            else->PhoneIntegrations.media(c,kind)
-        }}
-    }
+    fun action(c:Context,kind:Int)=PhoneIntegrations.media(c,kind)
     fun output(c:Context){
         // Android owns routing for other players; never use SCO for music.
         val a=c.getSystemService(AudioManager::class.java)
@@ -76,11 +62,12 @@ private object MusicControl {
             if(!state.access)OutlinedButton(onClick={c.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))}){Text("Autorizar lectura de canción")}
         }
     }
+    FitSummary("Último comando del reloj",FitSession.lastMediaEvent)
     FitSection("Salida de audio")
     FitSummary("Salida informada por Android",state.route)
     FitSummary("WAT-101",if(state.watchAudio)"Dispositivo de audio multimedia detectado" else "Audio multimedia del reloj no identificado")
     if(state.devices.isNotEmpty())Text("Salidas Bluetooth detectadas: "+state.devices.joinToString())
-    Button(onClick={MusicControl.output(c)},modifier=Modifier.fillMaxWidth()){Text("Elegir teléfono o reloj")}
+    Button(onClick={MusicControl.output(c)},modifier=Modifier.fillMaxWidth()){Text("Abrir controles de audio de Android")}
     Text("En el panel de volumen o reproducción de Android, selecciona la salida multimedia. La conexión BLE no garantiza audio A2DP. Android puede limitar el cambio de salida de otras aplicaciones.",style=MaterialTheme.typography.bodySmall)
     OutlinedButton(onClick={c.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Configurar audio Bluetooth")}
     Row(verticalAlignment=Alignment.CenterVertically){Switch(checked=allowWatch,onCheckedChange=onAllowWatch);Spacer(Modifier.width(8.dp));Text("Aceptar comandos musicales del reloj")}
