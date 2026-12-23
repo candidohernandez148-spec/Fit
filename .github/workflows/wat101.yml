@@ -1,0 +1,37 @@
+name: WAT-101 diagnostic
+on:
+  workflow_dispatch:
+  push:
+    branches: [device/wat-101]
+  pull_request:
+    paths: ['rewrite/**', '.github/workflows/wat101.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+      - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - run: cargo install cargo-ndk --locked
+      - run: cargo test --manifest-path rewrite/native/Cargo.toml
+      - working-directory: rewrite/native
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../app/src/main/jniLibs build --release
+      - working-directory: rewrite
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Fit-WAT101-diagnostic
+          path: rewrite/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

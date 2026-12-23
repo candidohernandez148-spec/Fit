@@ -1,0 +1,147 @@
+package org.fit.rewrite
+
+import android.annotation.SuppressLint
+import android.bluetooth.*
+import android.bluetooth.le.*
+import android.content.Context
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import java.util.ArrayDeque
+
+@SuppressLint("MissingPermission")
+class BleConnection(private val context: Context, private val report: (String) -> Unit) {
+    private val handler = Handler(Looper.getMainLooper())
+    private val adapter get() = context.getSystemService(BluetoothManager::class.java).adapter
+    private var gatt: BluetoothGatt? = null
+    private var scanner: BluetoothLeScanner? = null
+    private val queue = ArrayDeque<BluetoothGattCharacteristic>()
+    private var pending: BluetoothGattCharacteristic? = null
+    private var subscribed = 0
+    private var mtu = 23
+    private val timeout = Runnable { report("Tiempo de espera agotado"); stop() }
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            handler.post {
+                if (scanner == null) return@post
+                val name = result.scanRecord?.deviceName ?: result.device.name
+                if (name.equals("WAT-101", true) || name.equals("WAT-101-CALL", true)) {
+                    stopScan()
+                    report("Encontrado: " + name)
+                    gatt = result.device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+                    arm()
+                }
+            }
+        }
+        override fun onScanFailed(errorCode: Int) { handler.post { report("Error de escaneo: $errorCode"); stop() } }
+    }
+    private fun arm() { handler.removeCallbacks(timeout); handler.postDelayed(timeout, 15000) }
+    private fun stopScan() { scanner?.stopScan(scanCallback); scanner = null }
+    fun start() {
+        stop()
+        if (adapter?.isEnabled != true) { report("Activa Bluetooth"); return }
+        scanner = adapter.bluetoothLeScanner
+        if (scanner == null) { report("Escáner no disponible"); return }
+        report("Buscando WAT-101")
+        scanner?.startScan(scanCallback)
+        arm()
+    }
+    fun stop() {
+        handler.removeCallbacks(timeout)
+        stopScan()
+        val old = gatt
+        gatt = null
+        old?.disconnect()
+        old?.close()
+        queue.clear(); pending = null; subscribed = 0; mtu = 23
+    }
+    private fun next(g: BluetoothGatt) {
+        if (gatt !== g) return
+        handler.removeCallbacks(timeout)
+        val c = queue.pollFirst()
+        if (c == null) {
+            pending = null
+            report("Suscripciones: $subscribed/2; MTU $mtu. Escuchando datos")
+            return
+        }
+        val d = c.getDescriptor(Wat101Profile.cccd)
+        if (d == null || !g.setCharacteristicNotification(c, true)) {
+            report("No se pudo suscribir: ${c.uuid}"); next(g); return
+        }
+        pending = c
+        val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeDescriptor(d, value) == BluetoothStatusCodes.SUCCESS
+        } else {
+            @Suppress("DEPRECATION")
+            d.value = value
+            @Suppress("DEPRECATION")
+            g.writeDescriptor(d)
+        }
+        if (accepted) arm() else {
+            pending = null; report("Escritura CCCD rechazada: ${c.uuid}"); next(g)
+        }
+    }
+    private val callback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            handler.post {
+                if (gatt !== g) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
+                    report("GATT conectado")
+                    if (g.discoverServices()) arm() else { report("No se pudo descubrir servicios"); stop() }
+                } else { report("Conexión cerrada: $status"); stop() }
+            }
+        }
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            handler.post {
+                if (gatt !== g) return@post
+                if (status != BluetoothGatt.GATT_SUCCESS) { report("Error servicios: $status"); stop(); return@post }
+                for (channel in listOf(Wat101Profile.data, Wat101Profile.jl)) {
+                    val service = g.getService(channel.service)
+                    val rx = service?.getCharacteristic(channel.notify)
+                    val tx = service?.getCharacteristic(channel.write)
+                    if (rx != null && tx != null &&
+                        rx.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0 &&
+                        tx.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
+                        queue.add(rx); report("Canal identificado: ${channel.service}")
+                    }
+                }
+                if (queue.isEmpty()) { report("Perfil WAT-101 no encontrado"); stop(); return@post }
+                if (g.requestMtu(512)) arm() else next(g)
+            }
+        }
+        override fun onMtuChanged(g: BluetoothGatt, value: Int, status: Int) {
+            handler.post {
+                if (gatt !== g || pending != null || queue.isEmpty()) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) mtu = value
+                report("MTU: $mtu (estado $status)")
+                next(g)
+            }
+        }
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            handler.post {
+                if (gatt !== g || pending !== d.characteristic || d.uuid != Wat101Profile.cccd) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) subscribed++
+                report("CCCD ${d.characteristic.uuid}: $status")
+                pending = null; next(g)
+            }
+        }
+        private fun receive(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            val copy = value.copyOf()
+            handler.post {
+                if (gatt !== g) return@post
+                val hex = runCatching { NativeCore.packetHex(copy) }.getOrElse {
+                    copy.joinToString(" ") { "%02X".format(it.toInt() and 255) }
+                }
+                report("RX ${c.uuid}: $hex")
+            }
+        }
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            receive(g, c, value)
+        }
+        @Deprecated("Legacy Android callback")
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < 33) receive(g, c, c.value ?: byteArrayOf())
+        }
+    }
+}
